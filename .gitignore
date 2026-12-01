@@ -5,4 +5,5 @@ __pycache__/
 .DS_Store
 # єдине джерело цін — має бути в репозиторії
 !catalog/prices.json
+!assistant/exam/questions.json
 exam_report.md
