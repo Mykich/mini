@@ -1,0 +1,27 @@
+# «Екзамен» AI-асистента: запускається на PR, що змінюють базу знань, правила чи прайс,
+# і вручну (Actions → AI exam → Run workflow). Потрібен секрет репозиторію GEMINI_API_KEY
+# (Settings → Secrets and variables → Actions). Без секрету крок просто пропускається.
+name: AI exam
+on:
+  pull_request:
+    paths:
+      - "assistant/**"
+      - "catalog/prices.json"
+      - "tools/ai_exam.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install google-genai tzdata
+      - name: Exam
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python tools/ai_exam.py
