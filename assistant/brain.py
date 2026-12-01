@@ -275,7 +275,13 @@ def _get_client():
     global _client
     if _client is None:
         from google import genai  # бібліотека google-genai
-        _client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        from google.genai import types
+        # Нові версії google-genai за замовчуванням ходять на API v1, а там немає
+        # function calling (get_my_orders) -> 400 INVALID_ARGUMENT. Тому явно v1beta.
+        _client = genai.Client(
+            api_key=os.getenv("GEMINI_API_KEY"),
+            http_options=types.HttpOptions(api_version=os.getenv("GEMINI_API_VERSION", "v1beta")),
+        )
     return _client
 
 
