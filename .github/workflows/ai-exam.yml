@@ -1,13 +1,8 @@
-# «Екзамен» AI-асистента: запускається на PR, що змінюють базу знань, правила чи прайс,
-# і вручну (Actions → AI exam → Run workflow). Потрібен секрет репозиторію GEMINI_API_KEY
+# «Екзамен» AI-асистента: лише вручну (Actions → AI exam → Run workflow), бо кожен прогон
+# витрачає ~50 запитів ліміту ключа Gemini, яким користуються і клієнти. Потрібен секрет репозиторію GEMINI_API_KEY
 # (Settings → Secrets and variables → Actions). Без секрету крок просто пропускається.
 name: AI exam
 on:
-  pull_request:
-    paths:
-      - "assistant/**"
-      - "catalog/prices.json"
-      - "tools/ai_exam.py"
   workflow_dispatch:
 permissions:
   contents: read

@@ -113,9 +113,16 @@ async def main():
 
     rows, counts = [], {"ok": 0, "warn": 0, "fail": 0, "error": 0}
     icons = {"ok": "✅", "warn": "⚠️", "fail": "❌", "error": "💥"}
+    errors_in_row = 0
     for n, case in enumerate(cases, 1):
         status, problems, reply = await run_case(case, prices, n)
         counts[status] += 1
+        errors_in_row = errors_in_row + 1 if status == "error" else 0
+        if errors_in_row >= 3:
+            # найчастіше це вичерпаний ліміт ключа (429) — не палимо далі ліміт, яким користуються клієнти
+            print("💥 3 збої поспіль (ймовірно, ліміт Gemini) — екзамен зупинено.", flush=True)
+            rows.append(f"| 💥 | — | — | зупинено після 3 збоїв поспіль, перевірено {n} з {len(cases)} | — |")
+            break
         print(f"{icons[status]} {case['id']}: {'; '.join(problems) or 'ok'}", flush=True)
         if status != "ok":
             answer = reply.text.replace("\n", " ").replace("|", "/")[:300]
