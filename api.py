@@ -229,13 +229,39 @@ def notify_admin_handoff(tg_id, name: str, username: str, channel: str, dialog: 
         return False
 
 
+FINISHED_STATUS_WORDS = ("викон", "скасов", "выполн", "отмен")
+
+
+def _order_sort_key(order: dict):
+    """Дата замовлення для сортування: у таблиці є і «2026-12-01 10:00», і старі «08.09.2026»."""
+    raw = str(order.get("date", "")).strip()
+    for text, fmt in ((raw[:16], "%Y-%m-%d %H:%M"), (raw[:10], "%Y-%m-%d"),
+                      (raw[:16], "%d.%m.%Y %H:%M"), (raw[:10], "%d.%m.%Y")):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return datetime.min
+
+
+def _is_finished(order: dict) -> bool:
+    status = str(order.get("status", "")).lower()
+    return any(word in status for word in FINISHED_STATUS_WORDS)
+
+
 def orders_for_assistant(tg_id) -> dict:
-    """Відповідь інструмента get_my_orders: лише замовлення клієнта з цим telegram_id (останні 5)."""
+    """
+    Відповідь інструмента get_my_orders: лише замовлення клієнта з цим telegram_id.
+    Активні (до 5 найновіших) + одне останнє завершене; решта завершених — лише кількістю,
+    щоб асистент не перелічував клієнту всю історію.
+    """
     if sheet_orders is None or sheet_clients is None or sheet_atelier is None:
         return {"error": "таблиця замовлень зараз недоступна"}
     data = collect_client_data(str(tg_id))
-    orders = [
-        {
+    all_orders = sorted(data["orders"], key=_order_sort_key)
+
+    def view(o):
+        return {
             "номер": o["id"],
             "тип": "ательє" if o["type"] == "atelier" else "пральня",
             "дата": o["date"],
@@ -243,15 +269,20 @@ def orders_for_assistant(tg_id) -> dict:
             "речі": o["items"][:200],
             "сума": o["price"],
         }
-        for o in data["orders"][-5:]
-    ]
+
+    active = [o for o in all_orders if not _is_finished(o)][-5:]
+    finished = [o for o in all_orders if _is_finished(o)]
     result = {
-        "замовлення": orders,
+        "активні_замовлення": [view(o) for o in reversed(active)],
+        "останнє_завершене": view(finished[-1]) if finished else None,
+        "ще_завершених_раніше": max(len(finished) - 1, 0),
         "знижка_pralnya_club_відсотків": data["client"]["discount"],
         "сума_замовлень_грн": int(round(data["total_spent"])),
     }
-    if not orders:
+    if not all_orders:
         result["примітка"] = "У цього клієнта ще немає замовлень."
+    elif not active:
+        result["примітка"] = "Активних замовлень немає."
     return result
 
 
@@ -316,9 +347,13 @@ async def run_assistant(message: str, tg_id, name: str, username: str, channel: 
         else:
             brain.handoff_failed(person)
             text, handoff = f"{reply.text}\n\n{brain.HANDOFF_FAILED}", "не вдалося"
+    # у журналі позначаємо заглушки, щоб збій не плутати з відповіддю асистента
+    log_text = text
+    if reply.text in (brain.FALLBACK_ERROR, brain.FALLBACK_NO_KEY, brain.FALLBACK_LIMIT):
+        log_text = "[ЗБІЙ, заглушка] " + text
     # журнал пишемо у фоні, щоб клієнт не чекав Google Sheets
     asyncio.get_running_loop().run_in_executor(
-        None, write_ai_log, channel, tg_id, name, (message or "")[:1000], text, reply.actions, handoff)
+        None, write_ai_log, channel, tg_id, name, (message or "")[:1000], log_text, reply.actions, handoff)
     return {"reply": text, "actions": reply.actions}
 
 
