@@ -7,6 +7,13 @@ import requests
 import os
 import time
 
+# Час у таблиці та в логах — київський (Render працює в UTC, звідси -2 години).
+# На Windows (локальний запуск) TZ не чіпаємо: там CRT не розуміє "Europe/Kyiv".
+if os.name != "nt":
+    if not os.environ.get("TZ"):
+        os.environ["TZ"] = "Europe/Kyiv"
+    time.tzset()
+
 import asyncio
 import logging
 from functools import wraps
