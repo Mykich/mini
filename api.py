@@ -326,6 +326,35 @@ def write_ai_log(channel: str, tg_id, name: str, question: str, answer: str, act
         print(f"⚠️ AI_log не записано: {e}")
 
 
+# --- Перевірені відповіді адміністратора (лист «AI_FAQ», його створює бот при першому додаванні) ---
+AI_FAQ_SHEET = "AI_FAQ"
+AI_FAQ_TTL = 600
+_ai_faq = {"items": [], "loaded": 0.0}
+
+
+def load_ai_faq() -> list:
+    """[(питання, відповідь), ...] з активних рядків, найновіші першими; кеш 10 хв. Немає листа — порожньо."""
+    if spreadsheet is None or time.time() - _ai_faq["loaded"] < AI_FAQ_TTL:
+        return _ai_faq["items"]
+    _ai_faq["loaded"] = time.time()
+    try:
+        rows = spreadsheet.worksheet(AI_FAQ_SHEET).get_all_values()
+    except gspread.exceptions.WorksheetNotFound:
+        _ai_faq["items"] = []
+        return []
+    except Exception as e:
+        print(f"⚠️ AI_FAQ не прочитано: {e}")
+        return _ai_faq["items"]
+    items = []
+    for row in rows[1:]:
+        row = (row + [""] * 5)[:5]
+        question, answer, active = row[1].strip(), row[2].strip(), row[4].strip().lower()
+        if question and answer and active not in ("ні", "нет", "no", "0"):
+            items.append((question, answer))
+    _ai_faq["items"] = list(reversed(items))
+    return _ai_faq["items"]
+
+
 async def run_assistant(message: str, tg_id, name: str, username: str, channel: str) -> dict:
     """Відповідь асистента + передача адміністратору, якщо модель про це попросила, + запис у журнал."""
     runner = None
@@ -334,7 +363,8 @@ async def run_assistant(message: str, tg_id, name: str, username: str, channel: 
         runner = make_orders_runner(tg_id)
     except (TypeError, ValueError):
         pass
-    reply = await brain.answer(message, str(tg_id or "unknown"), channel, PRICE_DATA, tool_runner=runner)
+    faq = await asyncio.to_thread(load_ai_faq)
+    reply = await brain.answer(message, str(tg_id or "unknown"), channel, PRICE_DATA, tool_runner=runner, faq=faq)
     text, handoff = reply.text, ""
     if reply.handoff:
         person = str(tg_id or "unknown")

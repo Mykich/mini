@@ -11,6 +11,8 @@ AI-асистент Pralnya Vdoma — один «мозок» для бота і
   * Ліміти повідомлень на клієнта і на добу — захист від накрутки рахунку за API.
   * Пам'ять розмови: останні повідомлення клієнта (в пам'яті процесу, забуваються через 2 год тиші
     або при перезапуску сервісу).
+  * Навчання без GitHub: адміністратор додає перевірені відповіді в лист «AI_FAQ» (кнопкою в боті після /reply_ або /faq),
+    api.py читає його раз на 10 хв і передає сюди (faq_knowledge).
   * «Екзамен»: assistant/exam/questions.json + tools/ai_exam.py — типові запитання з правильними фактами.
   * «Де моє замовлення?» — інструмент get_my_orders (api.py дає лише замовлення цього клієнта з таблиці).
   * Кнопки під відповіддю — мітки [[BTN:...]], не більше двох, лише дозволені для каналу.
@@ -195,10 +197,29 @@ def load_knowledge_files(directory: str = KNOWLEDGE_DIR) -> str:
     return "\n\n".join(parts)
 
 
-def build_system_prompt(price_data: dict, channel: str, now: Optional[datetime] = None) -> str:
+MAX_FAQ_CHARS = 8000
+
+
+def faq_knowledge(faq: list) -> str:
+    """Перевірені відповіді адміністратора з листа «AI_FAQ»: [(питання, відповідь), ...], найновіші першими."""
+    out, size = [], 0
+    for question, answer in faq or []:
+        entry = f"- Питання: {question}\n  Відповідь: {answer}"
+        if size + len(entry) > MAX_FAQ_CHARS:
+            break
+        out.append(entry)
+        size += len(entry)
+    if not out:
+        return ""
+    return ("# Перевірені відповіді адміністратора (лист AI_FAQ)\n"
+            "Це відповіді, які адміністратор підтвердив сам. Відповідай на схожі питання за ними, своїми словами. "
+            "Якщо відповідь тут суперечить ціні з прайсу — бери ціну з прайсу.\n" + "\n".join(out))
+
+
+def build_system_prompt(price_data: dict, channel: str, now: Optional[datetime] = None, faq: Optional[list] = None) -> str:
     now = now or (datetime.now(KYIV_TZ) if KYIV_TZ else datetime.now())
     today = f"Зараз у Києві: {WEEKDAYS[now.weekday()]}, {now.strftime('%d.%m.%Y %H:%M')}."
-    return "\n\n".join([
+    parts = [
         RULES,
         today,
         CHANNEL_HINTS.get(channel, CHANNEL_HINTS["bot"]),
@@ -207,7 +228,11 @@ def build_system_prompt(price_data: dict, channel: str, now: Optional[datetime] 
         "==================== БАЗА ЗНАНЬ ====================",
         load_knowledge_files(),
         price_knowledge(price_data),
-    ])
+    ]
+    extra = faq_knowledge(faq)
+    if extra:
+        parts.append(extra)
+    return "\n\n".join(parts)
 
 
 # ---------- Оформлення відповіді ----------
@@ -412,7 +437,7 @@ def extract_buttons(text: str, channel: str) -> tuple:
 
 
 async def answer(message: str, user_key: str, channel: str, price_data: dict,
-                 tool_runner=None, retries: int = 1, timeout: float = 25) -> Reply:
+                 tool_runner=None, retries: int = 1, timeout: float = 25, faq: Optional[list] = None) -> Reply:
     """Відповідь для клієнта (ніколи не кидає виняток). user_key — id клієнта в Telegram."""
     message = (message or "").strip()[:MAX_MESSAGE_CHARS]
     if not message:
@@ -424,7 +449,7 @@ async def answer(message: str, user_key: str, channel: str, price_data: dict,
         logging.warning("AI ліміт: %s", key)
         return Reply(FALLBACK_LIMIT)
 
-    system_prompt = build_system_prompt(price_data, channel)
+    system_prompt = build_system_prompt(price_data, channel, faq=faq)
     turns = get_history(key) + [("user", message)]
     for attempt in range(retries + 1):
         try:
