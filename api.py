@@ -67,7 +67,16 @@ def bot_ai_signature() -> str:
     return hmac.new(TELEGRAM_TOKEN.encode(), b"pralnya-ai-bot", hashlib.sha256).hexdigest() if TELEGRAM_TOKEN else ""
 
 
-def send_tg_message(chat_id, text):
+QUICK_STATUSES = ["🧺 В роботі", "🚚 Доставляється", "✅ Виконано", "❌ Скасовано"]
+
+
+def quick_status_markup(order_id: str) -> dict:
+    """Кнопки статусів під «Нове замовлення» для адміна. Натискання обробляє бот (той самий TELEGRAM_TOKEN)."""
+    btn = lambda i: {"text": QUICK_STATUSES[i], "callback_data": f"qs:{i}:{order_id}"}  # noqa: E731
+    return {"inline_keyboard": [[btn(0), btn(1)], [btn(2), btn(3)]]}
+
+
+def send_tg_message(chat_id, text, reply_markup=None):
     """Функция для отправки сообщений через Telegram API"""
     if not chat_id or not TELEGRAM_TOKEN:
         return
@@ -78,6 +87,8 @@ def send_tg_message(chat_id, text):
         "text": text,
         "parse_mode": "HTML" # Позволяет использовать <b>жирный</b> текст и <i>курсив</i>
     }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     try:
         response = requests.post(url, json=payload, timeout=10)
         if not response.ok:
@@ -751,7 +762,7 @@ async def _create_laundry_order(order, priced_items):
                 f"<b>Сума:</b> {int(total_price)} ₴\n"
                 f"<b>Коментар:</b> {esc(order.comment) or 'Немає'}"
             )
-            send_tg_message(ADMIN_CHAT_ID, admin_text)
+            send_tg_message(ADMIN_CHAT_ID, admin_text, reply_markup=quick_status_markup(order_id))
             
             # ====================================================
 
