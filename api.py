@@ -229,13 +229,39 @@ def notify_admin_handoff(tg_id, name: str, username: str, channel: str, dialog: 
         return False
 
 
+FINISHED_STATUS_WORDS = ("викон", "скасов", "выполн", "отмен")
+
+
+def _order_sort_key(order: dict):
+    """Дата замовлення для сортування: у таблиці є і «2026-12-01 10:00», і старі «08.09.2026»."""
+    raw = str(order.get("date", "")).strip()
+    for text, fmt in ((raw[:16], "%Y-%m-%d %H:%M"), (raw[:10], "%Y-%m-%d"),
+                      (raw[:16], "%d.%m.%Y %H:%M"), (raw[:10], "%d.%m.%Y")):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return datetime.min
+
+
+def _is_finished(order: dict) -> bool:
+    status = str(order.get("status", "")).lower()
+    return any(word in status for word in FINISHED_STATUS_WORDS)
+
+
 def orders_for_assistant(tg_id) -> dict:
-    """Відповідь інструмента get_my_orders: лише замовлення клієнта з цим telegram_id (останні 5)."""
+    """
+    Відповідь інструмента get_my_orders: лише замовлення клієнта з цим telegram_id.
+    Активні (до 5 найновіших) + одне останнє завершене; решта завершених — лише кількістю,
+    щоб асистент не перелічував клієнту всю історію.
+    """
     if sheet_orders is None or sheet_clients is None or sheet_atelier is None:
         return {"error": "таблиця замовлень зараз недоступна"}
     data = collect_client_data(str(tg_id))
-    orders = [
-        {
+    all_orders = sorted(data["orders"], key=_order_sort_key)
+
+    def view(o):
+        return {
             "номер": o["id"],
             "тип": "ательє" if o["type"] == "atelier" else "пральня",
             "дата": o["date"],
@@ -243,15 +269,20 @@ def orders_for_assistant(tg_id) -> dict:
             "речі": o["items"][:200],
             "сума": o["price"],
         }
-        for o in data["orders"][-5:]
-    ]
+
+    active = [o for o in all_orders if not _is_finished(o)][-5:]
+    finished = [o for o in all_orders if _is_finished(o)]
     result = {
-        "замовлення": orders,
+        "активні_замовлення": [view(o) for o in reversed(active)],
+        "останнє_завершене": view(finished[-1]) if finished else None,
+        "ще_завершених_раніше": max(len(finished) - 1, 0),
         "знижка_pralnya_club_відсотків": data["client"]["discount"],
         "сума_замовлень_грн": int(round(data["total_spent"])),
     }
-    if not orders:
+    if not all_orders:
         result["примітка"] = "У цього клієнта ще немає замовлень."
+    elif not active:
+        result["примітка"] = "Активних замовлень немає."
     return result
 
 
@@ -295,6 +326,35 @@ def write_ai_log(channel: str, tg_id, name: str, question: str, answer: str, act
         print(f"⚠️ AI_log не записано: {e}")
 
 
+# --- Перевірені відповіді адміністратора (лист «AI_FAQ», його створює бот при першому додаванні) ---
+AI_FAQ_SHEET = "AI_FAQ"
+AI_FAQ_TTL = 600
+_ai_faq = {"items": [], "loaded": 0.0}
+
+
+def load_ai_faq() -> list:
+    """[(питання, відповідь), ...] з активних рядків, найновіші першими; кеш 10 хв. Немає листа — порожньо."""
+    if spreadsheet is None or time.time() - _ai_faq["loaded"] < AI_FAQ_TTL:
+        return _ai_faq["items"]
+    _ai_faq["loaded"] = time.time()
+    try:
+        rows = spreadsheet.worksheet(AI_FAQ_SHEET).get_all_values()
+    except gspread.exceptions.WorksheetNotFound:
+        _ai_faq["items"] = []
+        return []
+    except Exception as e:
+        print(f"⚠️ AI_FAQ не прочитано: {e}")
+        return _ai_faq["items"]
+    items = []
+    for row in rows[1:]:
+        row = (row + [""] * 5)[:5]
+        question, answer, active = row[1].strip(), row[2].strip(), row[4].strip().lower()
+        if question and answer and active not in ("ні", "нет", "no", "0"):
+            items.append((question, answer))
+    _ai_faq["items"] = list(reversed(items))
+    return _ai_faq["items"]
+
+
 async def run_assistant(message: str, tg_id, name: str, username: str, channel: str) -> dict:
     """Відповідь асистента + передача адміністратору, якщо модель про це попросила, + запис у журнал."""
     runner = None
@@ -303,7 +363,8 @@ async def run_assistant(message: str, tg_id, name: str, username: str, channel: 
         runner = make_orders_runner(tg_id)
     except (TypeError, ValueError):
         pass
-    reply = await brain.answer(message, str(tg_id or "unknown"), channel, PRICE_DATA, tool_runner=runner)
+    faq = await asyncio.to_thread(load_ai_faq)
+    reply = await brain.answer(message, str(tg_id or "unknown"), channel, PRICE_DATA, tool_runner=runner, faq=faq)
     text, handoff = reply.text, ""
     if reply.handoff:
         person = str(tg_id or "unknown")
@@ -316,9 +377,13 @@ async def run_assistant(message: str, tg_id, name: str, username: str, channel: 
         else:
             brain.handoff_failed(person)
             text, handoff = f"{reply.text}\n\n{brain.HANDOFF_FAILED}", "не вдалося"
+    # у журналі позначаємо заглушки, щоб збій не плутати з відповіддю асистента
+    log_text = text
+    if reply.text in (brain.FALLBACK_ERROR, brain.FALLBACK_NO_KEY, brain.FALLBACK_LIMIT):
+        log_text = "[ЗБІЙ, заглушка] " + text
     # журнал пишемо у фоні, щоб клієнт не чекав Google Sheets
     asyncio.get_running_loop().run_in_executor(
-        None, write_ai_log, channel, tg_id, name, (message or "")[:1000], text, reply.actions, handoff)
+        None, write_ai_log, channel, tg_id, name, (message or "")[:1000], log_text, reply.actions, handoff)
     return {"reply": text, "actions": reply.actions}
 
 
