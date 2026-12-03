@@ -1029,6 +1029,26 @@ function updateLoyaltyCard(totalSpent, discount) {
     }
 }
 
+// Абонемент Private — картка в кабінеті. Усі цифри рахує сервер (api.py → abonement.py).
+function updateAbonementCard(abon) {
+    const card = document.getElementById("abonement-card");
+    if (!card) return;
+    if (!abon || !abon.has) {
+        card.classList.add("hidden");
+        return;
+    }
+    card.classList.remove("hidden");
+    const fmt = (n) => `${Number(n || 0).toLocaleString("uk-UA")} ₴`;
+    document.getElementById("abonement-label").textContent = abon.label;
+    document.getElementById("abonement-balance").textContent = fmt(abon.balance);
+    document.getElementById("abonement-until").textContent = abon.paid_until || "—";
+    document.getElementById("abonement-badge").textContent = abon.active ? `Знижка ${abon.discount}%` : "Не активний";
+    let note = "Замовлення оплачуються з балансу. Невикористаний залишок переходить на наступний місяць.";
+    if (abon.paused) note = "На балансі достатньо коштів — наступний платіж на паузі.";
+    else if (!abon.active) note = "Термін оплати минув. Після оплати знижка абонемента знову діятиме.";
+    document.getElementById("abonement-note").textContent = note;
+}
+
 // Оновлення статистики на головній сторінці ("Замовлень" / "Витрачено")
 function updateHomeStats(client, orders) {
     const ordersCountEl = document.getElementById("orders-count");
@@ -1260,7 +1280,8 @@ async function loadCabinetData() {
             checkoutAddressInput.value = client.apartment;
         }
         // Pralnya Club — знижка та прогрес до наступного рівня
-        updateLoyaltyCard(computeTotalSpent(orders), client.discount || 0);
+        updateLoyaltyCard(computeTotalSpent(orders), client.club_discount ?? client.discount ?? 0);
+        updateAbonementCard(client.abonement);
 
         // --- Отрисовка заказов ---
         renderOrdersList(orders);

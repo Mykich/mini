@@ -684,6 +684,28 @@ shadow-xl">
         </div>
     </div>
 
+    <!-- 3.1 Абонемент Private (показується лише клієнтам з абонементом, дані з /api/cabinet → client.abonement) -->
+    <div id="abonement-card" class="hidden rounded-[24px] bg-white border border-slate-100 p-5 shadow-[0_4px_12px_rgba(0,0,0,0.03)] mb-6">
+        <div class="flex items-start justify-between">
+            <div>
+                <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400">Абонемент</span>
+                <h3 id="abonement-label" class="mt-0.5 text-lg font-bold text-slate-900">Private</h3>
+            </div>
+            <span id="abonement-badge" class="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">—</span>
+        </div>
+        <div class="mt-4 grid grid-cols-2 gap-3">
+            <div>
+                <div class="text-[11px] text-slate-400">Баланс</div>
+                <div id="abonement-balance" class="text-xl font-bold text-slate-900">0 ₴</div>
+            </div>
+            <div>
+                <div class="text-[11px] text-slate-400">Сплачено до</div>
+                <div id="abonement-until" class="text-base font-semibold text-slate-900">—</div>
+            </div>
+        </div>
+        <p id="abonement-note" class="mt-3 text-xs leading-relaxed text-slate-500"></p>
+    </div>
+
     <!-- 4. Секция активных и прошлых заказов -->
     <div>
         <div class="flex items-center justify-between mb-4 px-1">
@@ -959,6 +981,6 @@ shadow-xl">
 
 
 <script src="services.js?v=2026-11-25"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
