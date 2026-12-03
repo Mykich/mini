@@ -633,6 +633,110 @@ if (floatingCartBtn) {
     floatingCartBtn.addEventListener("click", () => {
         showPage("checkout");
         renderCheckout();
+        prefillCheckoutPhone();
+        loadPickupSlots();
+    });
+}
+
+// ======================================
+// Телефон і час забору (ті самі вікна, що й кнопки в боті; список дає сервер — київський час)
+// ======================================
+const PICKUP_COMMENT_DEFAULT = { label: "Коментар", placeholder: "Наприклад: поверх, код домофону" };
+const PICKUP_COMMENT_OTHER = { label: "Зручний день і час", placeholder: "Наприклад: завтра після 19:00. Адміністратор підтвердить." };
+let pickupChoice = "";
+let pickupOtherLabel = "Інший час";
+
+function isValidPhone(value) {
+    return String(value || "").replace(/\D/g, "").length >= 10;
+}
+
+function prefillCheckoutPhone(phone) {
+    const input = document.getElementById("checkout-phone");
+    if (!input || input.value.trim()) return;
+    const fromProfile = phone || document.getElementById("edit-phone")?.value?.trim() || "";
+    if (isValidPhone(fromProfile)) input.value = fromProfile;
+}
+
+function setCommentMode(isOther) {
+    const mode = isOther ? PICKUP_COMMENT_OTHER : PICKUP_COMMENT_DEFAULT;
+    const label = document.getElementById("checkout-comment-label");
+    const textarea = document.getElementById("checkout-comment");
+    if (label) label.textContent = mode.label;
+    if (textarea) textarea.placeholder = mode.placeholder;
+}
+
+function renderPickupOptions(options) {
+    const box = document.getElementById("pickup-options");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!options.includes(pickupChoice)) pickupChoice = "";
+    options.forEach(text => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pickup-option text-left text-[13px] font-medium px-3 py-3 rounded-[14px] border transition active:scale-95";
+        btn.textContent = text;
+        btn.dataset.value = text;
+        btn.addEventListener("click", () => {
+            pickupChoice = text;
+            if (tg?.HapticFeedback) tg.HapticFeedback.selectionChanged();
+            paintPickupOptions();
+            setCommentMode(text === pickupOtherLabel);
+            if (text === pickupOtherLabel) document.getElementById("checkout-comment")?.focus();
+        });
+        box.appendChild(btn);
+    });
+    paintPickupOptions();
+    setCommentMode(pickupChoice === pickupOtherLabel);
+}
+
+function paintPickupOptions() {
+    document.querySelectorAll(".pickup-option").forEach(btn => {
+        const on = btn.dataset.value === pickupChoice;
+        btn.classList.toggle("bg-blue-600", on);
+        btn.classList.toggle("text-white", on);
+        btn.classList.toggle("border-blue-600", on);
+        btn.classList.toggle("bg-gray-50", !on);
+        btn.classList.toggle("text-gray-700", !on);
+        btn.classList.toggle("border-gray-200", !on);
+    });
+}
+
+async function loadPickupSlots() {
+    const box = document.getElementById("pickup-options");
+    try {
+        const response = await fetch(`${NGROK_URL}/api/pickup-slots`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        pickupOtherLabel = data.other || pickupOtherLabel;
+        renderPickupOptions([...(data.slots || []), data.bring_myself, data.other].filter(Boolean));
+    } catch (err) {
+        console.error("Не вдалося завантажити вікна забору:", err);
+        if (box) {
+            box.innerHTML = "";
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.className = "col-span-2 text-sm text-blue-600 font-semibold py-2 text-left";
+            retry.textContent = "Не вдалося завантажити час. Спробувати ще раз";
+            retry.addEventListener("click", loadPickupSlots);
+            box.appendChild(retry);
+        }
+    }
+}
+
+// Кнопка «Поділитися номером з Telegram» (Bot API 6.9+): номер приходить і в чат бота як контакт
+const sharePhoneBtn = document.getElementById("checkout-share-phone");
+if (sharePhoneBtn && tg?.requestContact && tg.isVersionAtLeast?.("6.9")) {
+    sharePhoneBtn.classList.remove("hidden");
+    sharePhoneBtn.addEventListener("click", () => {
+        tg.requestContact((shared, result) => {
+            const phone = result?.responseUnsafe?.contact?.phone_number;
+            if (shared && phone) {
+                const input = document.getElementById("checkout-phone");
+                if (input) input.value = phone.startsWith("+") ? phone : `+${phone}`;
+            } else if (shared) {
+                Telegram.WebApp.showAlert("Дякуємо! Якщо номер не з'явився в полі, введіть його, будь ласка, вручну.");
+            }
+        });
     });
 }
 
@@ -754,7 +858,7 @@ if (confirmOrderBtn) {
             return;
         }
 
-        const comment = document.getElementById("checkout-comment")?.value || "";
+        const comment = document.getElementById("checkout-comment")?.value.trim() || "";
 
         // === 1. Собираем имя (если в HTML висит заглушка "Клієнт", берем из Telegram) ===
         const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
@@ -767,17 +871,22 @@ if (confirmOrderBtn) {
             clientName = `${firstName} ${lastName}`.trim() || "Клієнт";
         }
 
-        // === 2. Собираем телефон (с учетом пустой маски) ===
-        let clientPhone = document.getElementById("profile-display-phone")?.textContent?.trim() || "";
-        
-        // Если это заглушка или пустая маска, пробуем взять из поля редактирования
-        if (!clientPhone || clientPhone === "Телефон не вказано" || clientPhone.includes("--")) {
-            clientPhone = document.getElementById("edit-phone")?.value?.trim() || "";
+        // === 2. Телефон обов'язковий: за ним адміністратор знаходить замовлення і зв'язується з Вами ===
+        const clientPhone = document.getElementById("checkout-phone")?.value.trim() || "";
+        if (!isValidPhone(clientPhone)) {
+            Telegram.WebApp.showAlert("Будь ласка, вкажіть номер телефону для зв'язку.");
+            return;
         }
-        
-        // Если и там пустая маска, то превращаем в абсолютную пустоту
-        if (clientPhone.includes("--")) {
-            clientPhone = ""; 
+
+        // === 2.1 Час забору — обов'язковий, як у боті ===
+        if (!pickupChoice) {
+            Telegram.WebApp.showAlert("Будь ласка, оберіть, коли забрати речі.");
+            return;
+        }
+        if (pickupChoice === pickupOtherLabel && !comment) {
+            Telegram.WebApp.showAlert("Напишіть, будь ласка, зручний день і час у полі нижче.");
+            document.getElementById("checkout-comment")?.focus();
+            return;
         }
 
         if (!requireTelegramUser()) return;
@@ -807,6 +916,7 @@ if (confirmOrderBtn) {
                     address: address, // Передаем дубль на случай разницы в api.py
                     items: state.cart,
                     comment: comment,
+                    pickup: pickupChoice,
                     price: state.cart.reduce((sum, item) => sum + (item.price * item.quantity), 0),
                     service: orderService 
                 })
@@ -820,11 +930,18 @@ if (confirmOrderBtn) {
                 const ids = (result.order_ids || [result.order_id]).filter(Boolean).join(", ");
                 Telegram.WebApp.showAlert(`Замовлення оформлено${ids ? ": " + ids : ""}.`, function() {
                     state.cart = []; // Очищаем корзину
+                    pickupChoice = "";
+                    const commentEl = document.getElementById("checkout-comment");
+                    if (commentEl) commentEl.value = "";
                     updateCartUI();  // Обновляем счетчики
                     showPage("home"); // Возвращаем на главный экран
                 });
             } else if (response.status === 409) {
                 Telegram.WebApp.showAlert("Це замовлення вже прийнято, повторно надсилати не потрібно.");
+            } else if (response.status === 400) {
+                // Напр. обране вікно вже минуло — оновлюємо список
+                Telegram.WebApp.showAlert(result?.detail || "Перевірте, будь ласка, дані замовлення.");
+                loadPickupSlots();
             } else {
                 Telegram.WebApp.showAlert(result?.detail ? `Помилка: ${result.detail}` : "Помилка при створенні замовлення.");
             }
@@ -936,6 +1053,7 @@ async function fetchCabinetData() {
         if (checkoutAddressInput && data.client.apartment) {
         checkoutAddressInput.value = data.client.apartment;
         }
+        prefillCheckoutPhone(data.client.phone);
         }
 
         // 1.5. Обновляем счётчики на главной ("Замовлень" / "Витрачено")
@@ -1274,6 +1392,7 @@ async function loadCabinetData() {
         // Поля ввода в форме редактирования
         document.getElementById("edit-name").value = client.name || "";
         document.getElementById("edit-phone").value = client.phone || "";
+        prefillCheckoutPhone(client.phone);
         document.getElementById("edit-apt").value = client.apartment || "";
         const checkoutAddressInput = document.getElementById("checkout-address");
         if (checkoutAddressInput && client.apartment) {

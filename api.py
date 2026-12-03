@@ -33,6 +33,7 @@ from pydantic import BaseModel
 import html
 import uuid
 from security import require_tg_user, price_cart, PRICE_DATA
+from slots import pickup_slots, BRING_MYSELF, OTHER_TIME
 import abonement
 from assistant import brain
 import hashlib
@@ -234,6 +235,8 @@ class OrderData(BaseModel):
     price: Optional[Any] = 0
     date: Optional[str] = ""
     comment: Optional[str] = ""
+    pickup: Optional[str] = ""   # вікно забору (як кнопки в боті), «Принесу сам» або «Інший час»
+    time_text: Optional[str] = ""  # заповнює сервер (pickup_time_text), з браузера ігнорується
 
 class B2BData(BaseModel):
     company: str
@@ -256,6 +259,54 @@ async def get_prices(response: Response):
     """Єдиний прайс для бота й сайту (публічні дані, без персональної інформації)."""
     response.headers["Cache-Control"] = "public, max-age=300"
     return PRICE_DATA
+
+
+@app.get("/api/pickup-slots")
+async def get_pickup_slots(response: Response):
+    """Вікна забору для Mini App — ті самі, що кнопки в боті (slots.py, київський час)."""
+    response.headers["Cache-Control"] = "no-store"
+    return {"slots": pickup_slots(datetime.now()), "bring_myself": BRING_MYSELF, "other": OTHER_TIME}
+
+
+def normalize_phone(phone) -> str:
+    """Лише цифри — так само, як бот пише телефон у Лист1 (адмінка шукає замовлення за цифрами)."""
+    return "".join(ch for ch in str(phone or "") if ch.isdigit())
+
+
+BRING_MYSELF_TEXT = "Принесе сам (Пн–Пт до 19:00, Сб до 17:00)"  # той самий текст, що пише бот
+
+
+def pickup_time_text(order) -> str:
+    """Текст для колонки «Час» (Лист1). Вікно з кнопки — першим, щоб нагадування бота його знайшло."""
+    pickup = (order.pickup or "").strip()
+    comment = (order.comment or "").strip()
+    if pickup == OTHER_TIME:
+        if not comment:
+            raise HTTPException(status_code=400, detail="Напишіть у коментарі зручний день і час забору")
+        return f"Інший час: {comment}"
+    if pickup == BRING_MYSELF:
+        base = BRING_MYSELF_TEXT
+    elif pickup in pickup_slots(datetime.now()):
+        base = pickup
+    elif pickup:
+        raise HTTPException(status_code=400, detail="Обране вікно вже недоступне, оберіть, будь ласка, інше")
+    else:
+        raise HTTPException(status_code=400, detail="Оберіть, будь ласка, час забору речей")
+    return f"{base} · Коментар: {comment}" if comment else base
+
+
+def save_phone_to_profile(order):
+    """Телефон із замовлення — у профіль (лист clients), якщо там його ще немає: наступного разу підставиться сам."""
+    try:
+        all_clients = get_cached_records(sheet_clients, "clients")
+        for i, row in enumerate(all_clients, start=2):
+            if str(row.get("telegram_id", "")) == str(order.telegram_id):
+                if not normalize_phone(row.get("phone", "")):
+                    sheet_clients.update_cell(i, 3, order.phone)
+                return
+        sheet_clients.append_row([str(order.telegram_id), order.name or "", order.phone, order.address or "", "", ""])
+    except Exception:
+        logging.error("Не вдалося зберегти телефон у профіль", exc_info=True)
 
 
 def notify_admin_handoff(tg_id, name: str, username: str, channel: str, dialog: list) -> bool:
@@ -511,7 +562,8 @@ def collect_client_data(user_str_id: str) -> dict:
         order_tg_id = str(row.get("telegram_id", ""))
         order_phone = str(row.get("Телефон", ""))
 
-        if order_tg_id == user_str_id or (client_data["phone"] and order_phone == client_data["phone"]):
+        client_phone_digits = normalize_phone(client_data["phone"])
+        if order_tg_id == user_str_id or (client_phone_digits and normalize_phone(order_phone) == client_phone_digits):
             if "Скасовано" not in str(row.get("Статус", "")) and not str(row.get("Скасування", "")).strip():
                 total_spent += parse_price_value(row.get("Сума", ""))
             client_orders.append({
@@ -644,6 +696,14 @@ async def create_order(order: OrderData, tg_user: dict = Depends(require_tg_user
         # Клієнт — лише той, чий підпис Telegram перевірено; telegram_id з тіла запиту ігнорується
         order.telegram_id = tg_user["id"]
         order.username = f"@{tg_user['username']}" if tg_user.get("username") else ""
+        # Телефон обов'язковий: за ним адмін знаходить замовлення («Змінити статус») і зв'язується з клієнтом
+        order.phone = normalize_phone(order.phone)
+        if len(order.phone) < 10:
+            raise HTTPException(status_code=400, detail="Вкажіть, будь ласка, номер телефону для зв'язку")
+        if not (order.address or order.apartment or "").strip():
+            raise HTTPException(status_code=400, detail="Вкажіть, будь ласка, квартиру")
+        order.address = (order.address or order.apartment).strip()
+        order.time_text = pickup_time_text(order)
         # Ціни — лише з серверного каталогу (catalog/prices.json), суми з браузера ігноруються
         priced_items, catalog_total = price_cart(order.items)
         if is_duplicate_request(order.telegram_id, priced_items):
@@ -658,6 +718,7 @@ async def create_order(order: OrderData, tg_user: dict = Depends(require_tg_user
             order_ids.append(await _create_atelier_order(order, atelier_items))
         if laundry_items:
             order_ids.append(await _create_laundry_order(order, laundry_items))
+        save_phone_to_profile(order)
         invalidate_cache("orders", "orders_loyalty", "atelier", "clients")
         return {"status": "success", "order_id": ", ".join(order_ids), "order_ids": order_ids}
 
@@ -704,7 +765,7 @@ async def _create_atelier_order(order, priced_items):
                 items_text,               # 5-я: Послуги (Названия)
                 "",                       # 6-я: Фото
                 ATELIER_INITIAL_STATUS,   # 7-я: Статус
-                "",                       # 8-я: Комментарий/Колонка
+                f"Тел.: {order.phone} · Забір: {order.time_text}",  # 8-я (H): Коментар — телефон і час забору
                 ATELIER_INITIAL_STATUS,   # 9-я: Останній повідомлений статус (клієнт уже отримав підтвердження)
                 order_id,                 # 10-я: Номер заявки
                 formatted_price           # 11-я: СУМА
@@ -720,7 +781,8 @@ async def _create_atelier_order(order, priced_items):
                 f"✅ <b>Заявку успішно відправлено!</b>\n\n"
                 f"<b>Номер:</b> {order_id}\n"
                 f"<b>Послуги:</b>\n{items_text}\n"
-                f"<b>Орієнтовна сума:</b> {formatted_price}\n\n"
+                f"<b>Орієнтовна сума:</b> {formatted_price}\n"
+                f"<b>Час забору:</b> {esc(order.time_text)}\n\n"
                 f"Майстер зв'яжеться з вами найближчим часом! ✂️"
             )
             # Отправляем клиенту по его telegram_id
@@ -733,9 +795,9 @@ async def _create_atelier_order(order, priced_items):
                 f"<b>Клієнт:</b> {esc(order.name)}\n"
                 f"<b>Телефон:</b> {esc(order.phone)}\n"
                 f"<b>Адреса:</b> {esc(order.address)}\n"
+                f"<b>Забір:</b> {esc(order.time_text)}\n"
                 f"<b>Послуги:</b>\n{items_text}\n"
-                f"<b>Орієнтовна сума:</b> {formatted_price}\n"
-                f"<b>Коментар:</b> {esc(order.comment) or 'Немає'}"
+                f"<b>Орієнтовна сума:</b> {formatted_price}"
             )
             # Отправляем в админский чат
             send_tg_message(ADMIN_CHAT_ID, admin_text)
@@ -784,7 +846,7 @@ async def _create_laundry_order(order, priced_items):
                 order.phone,
                 order.address,
                 items_str,
-                order.comment,
+                order.time_text,          # F Час — вікно забору (+ коментар), як у боті; з нього бот шле нагадування
                 "",
                 abon["label"] if abon["active"] else "",  # H Підписка — рівень абонемента Private
                 ORDER_INITIAL_STATUS,     # I Статус (як у боті)
@@ -810,7 +872,8 @@ async def _create_laundry_order(order, priced_items):
                 f"<b>Номер:</b> {order_id}\n"
                 f"<b>Речі:</b> {items_str}\n"
                 f"{discount_line}"
-                f"<b>Сума:</b> {int(total_price)} ₴\n\n"
+                f"<b>Сума:</b> {int(total_price)} ₴\n"
+                f"<b>Час забору:</b> {esc(order.time_text)}\n\n"
                 f"Дякуємо, що обрали PralnyaVdoma! 💙"
             )
             send_tg_message(order.telegram_id, client_text)
@@ -825,7 +888,7 @@ async def _create_laundry_order(order, priced_items):
                 f"<b>Речі:</b> {items_str}\n"
                 f"{discount_line}"
                 f"<b>Сума:</b> {int(total_price)} ₴\n"
-                f"<b>Коментар:</b> {esc(order.comment) or 'Немає'}"
+                f"<b>Забір:</b> {esc(order.time_text)}"
             )
             send_tg_message(ADMIN_CHAT_ID, admin_text, reply_markup=quick_status_markup(order_id))
             
