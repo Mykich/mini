@@ -33,6 +33,7 @@ from pydantic import BaseModel
 import html
 import uuid
 from security import require_tg_user, price_cart, PRICE_DATA
+import abonement
 from assistant import brain
 import hashlib
 import hmac
@@ -168,6 +169,51 @@ async def connect_google_sheets():
 
     print("✅ Google Sheets підключено (після старту порту)")
 
+
+_balance_cache = {"values": None, "expires": 0}
+
+
+def get_balance_values(ttl=5):
+    """Журнал «💳 Баланс» (абонемент Private). Листа ще немає (бот створює його при першій оплаті) → порожньо."""
+    now = time.time()
+    if _balance_cache["values"] is None or now > _balance_cache["expires"]:
+        try:
+            values = spreadsheet.worksheet(abonement.BALANCE_SHEET).get_all_values()
+        except gspread.exceptions.WorksheetNotFound:
+            values = []
+        _balance_cache["values"] = values
+        _balance_cache["expires"] = now + ttl
+    return _balance_cache["values"]
+
+
+def get_abonement_status(user_str_id: str, client_row: Optional[dict] = None) -> dict:
+    """Стан абонемента Private клієнта (рівень, активність, баланс, знижка). Помилка читання → «немає абонемента»."""
+    try:
+        if client_row is None:
+            client_row = next(
+                (r for r in get_cached_records(sheet_clients, "clients") if str(r.get("telegram_id", "")) == user_str_id),
+                {},
+            )
+        balance = abonement.balance_of(get_balance_values(), user_str_id)
+        return abonement.status(client_row, balance, datetime.now().date(), PRICE_DATA)
+    except Exception as e:
+        print(f"⚠️ Абонемент для {user_str_id} не прочитано: {e}")
+        return abonement.status({}, 0.0, datetime.now().date(), PRICE_DATA)
+
+
+def abonement_view(st: dict) -> dict:
+    """Стан абонемента для кабінету/асистента (JSON без дат-об'єктів)."""
+    return {
+        "has": bool(st["tier"]),
+        "label": st["label"],
+        "amount": st["amount"],
+        "active": st["active"],
+        "paused": st["paused"],
+        "paid_until": abonement.fmt_date(st["expires"]) if st["expires"] else "",
+        "balance": int(round(st["balance"])),
+        "discount": st["discount"],
+    }
+
 # --- Модели данных ---
 class ClientProfile(BaseModel):
     telegram_id: Any
@@ -287,7 +333,15 @@ def orders_for_assistant(tg_id) -> dict:
         "активні_замовлення": [view(o) for o in reversed(active)],
         "останнє_завершене": view(finished[-1]) if finished else None,
         "ще_завершених_раніше": max(len(finished) - 1, 0),
-        "знижка_pralnya_club_відсотків": data["client"]["discount"],
+        "знижка_pralnya_club_відсотків": data["client"]["club_discount"],
+        "знижка_до_нових_замовлень_відсотків": data["client"]["discount"],
+        "абонемент_private": {
+            "є": data["client"]["abonement"]["has"],
+            "рівень": data["client"]["abonement"]["label"],
+            "активний": data["client"]["abonement"]["active"],
+            "сплачено_до": data["client"]["abonement"]["paid_until"],
+            "баланс_грн": data["client"]["abonement"]["balance"],
+        },
         "сума_замовлень_грн": int(round(data["total_spent"])),
     }
     if not all_orders:
@@ -433,11 +487,13 @@ def get_loyalty_discount(total_spent: float) -> int:
 def collect_client_data(user_str_id: str) -> dict:
     """Дані клієнта, його замовлення (пральня + ательє) і знижка Pralnya Club. Спільне для кабінету та AI-асистента."""
     client_data = {"name": "", "phone": "", "apartment": "", "discount": 0}
+    client_row = {}
 
     # 1. Шукаємо дані клієнта (через кеш)
     all_clients = get_cached_records(sheet_clients, "clients")
     for row in all_clients:
         if str(row.get("telegram_id", "")) == user_str_id:
+            client_row = row
             client_data = {
                 "name": row.get("name", ""),
                 "phone": str(row.get("phone", "")),
@@ -486,6 +542,12 @@ def collect_client_data(user_str_id: str) -> dict:
 
     # 4. Знижка Pralnya Club — рахуємо від реальної суми витрат (пральня, без ательє)
     client_data["discount"] = get_loyalty_discount(total_spent)
+
+    # 5. Абонемент Private: показуємо окремо; знижка до нових замовлень — більша з двох
+    abon = get_abonement_status(user_str_id, client_row)
+    client_data["club_discount"] = client_data["discount"]
+    client_data["discount"], client_data["discount_source"] = abonement.best_discount(client_data["discount"], abon)
+    client_data["abonement"] = abonement_view(abon)
     return {"client": client_data, "orders": client_orders, "total_spent": total_spent}
 
 
@@ -704,7 +766,10 @@ async def _create_laundry_order(order, priced_items):
                 and "Скасовано" not in str(row.get("Статус", ""))
                 and not str(row.get("Скасування", "")).strip()
             )
-            loyalty_discount = get_loyalty_discount(prev_total_spent)
+            club_discount = get_loyalty_discount(prev_total_spent)
+            # Абонемент Private: більша зі знижок (Club або рівень абонемента), не сумуються
+            abon = get_abonement_status(str(order.telegram_id))
+            loyalty_discount, discount_source = abonement.best_discount(club_discount, abon)
             price_before_discount = total_price
             if loyalty_discount > 0:
                 total_price = round(total_price * (1 - loyalty_discount / 100))
@@ -721,7 +786,7 @@ async def _create_laundry_order(order, priced_items):
                 items_str,
                 order.comment,
                 "",
-                "",
+                abon["label"] if abon["active"] else "",  # H Підписка — рівень абонемента Private
                 ORDER_INITIAL_STATUS,     # I Статус (як у боті)
                 "",
                 total_price,
@@ -737,7 +802,7 @@ async def _create_laundry_order(order, priced_items):
             
             # === НОВИЙ БЛОК: УВЕДОМЛЕНИЯ В TELEGRAM (ПРАЧЕЧНАЯ) ===
             
-            discount_line = f"<b>Знижка Pralnya Club:</b> -{loyalty_discount}% (було {int(price_before_discount)} ₴)\n" if loyalty_discount > 0 else ""
+            discount_line = f"<b>Знижка ({discount_source}):</b> -{loyalty_discount}% (було {int(price_before_discount)} ₴)\n" if loyalty_discount > 0 else ""
 
             # 1. Сообщение для клиента
             client_text = (
