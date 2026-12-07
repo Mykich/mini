@@ -562,8 +562,7 @@ def collect_client_data(user_str_id: str) -> dict:
         order_tg_id = str(row.get("telegram_id", ""))
         order_phone = str(row.get("Телефон", ""))
 
-        client_phone_digits = normalize_phone(client_data["phone"])
-        if order_tg_id == user_str_id or (client_phone_digits and normalize_phone(order_phone) == client_phone_digits):
+        if order_tg_id == user_str_id or same_phone(client_data["phone"], order_phone):
             if "Скасовано" not in str(row.get("Статус", "")) and not str(row.get("Скасування", "")).strip():
                 total_spent += parse_price_value(row.get("Сума", ""))
             client_orders.append({
@@ -685,6 +684,72 @@ def invalidate_cache(*keys):
     for k in keys:
         if k in cache_storage:
             cache_storage[k]["data"] = None
+
+
+def same_phone(a, b) -> bool:
+    """Той самий номер у різних записах (0931112233 = +380931112233): останні 10 цифр, як у боті (order_belongs_to)."""
+    da, db = normalize_phone(a), normalize_phone(b)
+    return bool(da) and bool(db) and da[-10:] == db[-10:]
+
+
+def apply_discount(amount, percent):
+    """Сума зі знижкою — одне округлення для замовлення і для попереднього розрахунку в Mini App."""
+    return round(amount * (1 - percent / 100)) if percent else amount
+
+
+def laundry_discount(telegram_id, phone=""):
+    """
+    Знижка до нового замовлення пральні: (відсоток, назва, стан абонемента).
+    Pralnya Club рахується від суми попередніх нескасованих замовлень за Telegram ID АБО телефоном —
+    так само, як у кабінеті (collect_client_data) і в боті (get_client_total_spent).
+    Ательє в Лист1 не потрапляє, тому в накопичення не входить.
+    """
+    tg = str(telegram_id or "")
+    rows = get_cached_records(sheet_orders, "orders_loyalty", ttl=LOYALTY_CACHE_TTL)
+    prev_total_spent = sum(
+        parse_price_value(row.get("Сума", ""))
+        for row in rows
+        if (str(row.get("telegram_id", "")) == tg
+            or same_phone(phone, row.get("Телефон", "")))
+        and "Скасовано" not in str(row.get("Статус", ""))
+        and not str(row.get("Скасування", "")).strip()
+    )
+    club_discount = get_loyalty_discount(prev_total_spent)
+    # Абонемент Private: більша зі знижок (Club або рівень абонемента), не сумуються
+    abon = get_abonement_status(tg)
+    percent, source = abonement.best_discount(club_discount, abon)
+    return percent, source, abon
+
+
+class QuoteData(BaseModel):
+    items: Optional[Any] = None
+    phone: Optional[str] = ""
+
+
+@app.post("/api/quote")
+async def quote_order(data: QuoteData, tg_user: dict = Depends(require_tg_user)):
+    """
+    Попередній розрахунок кошика для екрана оформлення: ті самі ціни, знижка й округлення,
+    що й при створенні замовлення. Нічого не записує.
+    """
+    priced_items, _ = price_cart(data.items)
+    laundry = sum(i["price"] * i["quantity"] for i in priced_items if i["section"] != "atelier")
+    atelier = sum(i["price"] * i["quantity"] for i in priced_items if i["section"] == "atelier")
+    percent, source = 0, ""
+    if laundry:
+        try:
+            percent, source, _ = laundry_discount(tg_user["id"], data.phone)
+        except Exception:
+            print(f"⚠️ /api/quote: знижку не пораховано\n{traceback.format_exc()}")
+    laundry_total = apply_discount(laundry, percent)
+    return {
+        "laundry_subtotal": int(laundry),
+        "discount_percent": percent,
+        "discount_source": source,
+        "laundry_total": int(laundry_total),
+        "atelier_total": int(atelier),
+        "total": int(laundry_total + atelier),
+    }
 
 
 # --- 3. POST: Создание заказа (Прачечная / Ателье) ---
@@ -817,24 +882,11 @@ async def _create_laundry_order(order, priced_items):
                 for item in priced_items
             ]
             items_str = ", ".join(item_names)
-            total_price = catalog_total
 
-            # 1.5 Знижка Pralnya Club — за сумою, яку клієнт вже витратив раніше
-            all_orders_for_loyalty = get_cached_records(sheet_orders, "orders_loyalty", ttl=LOYALTY_CACHE_TTL)
-            prev_total_spent = sum(
-                parse_price_value(row.get("Сума", ""))
-                for row in all_orders_for_loyalty
-                if str(row.get("telegram_id", "")) == str(order.telegram_id)
-                and "Скасовано" not in str(row.get("Статус", ""))
-                and not str(row.get("Скасування", "")).strip()
-            )
-            club_discount = get_loyalty_discount(prev_total_spent)
-            # Абонемент Private: більша зі знижок (Club або рівень абонемента), не сумуються
-            abon = get_abonement_status(str(order.telegram_id))
-            loyalty_discount, discount_source = abonement.best_discount(club_discount, abon)
-            price_before_discount = total_price
-            if loyalty_discount > 0:
-                total_price = round(total_price * (1 - loyalty_discount / 100))
+            # 1.5 Знижка: Pralnya Club або абонемент Private (та сама функція, що й /api/quote)
+            loyalty_discount, discount_source, abon = laundry_discount(order.telegram_id, order.phone)
+            price_before_discount = catalog_total
+            total_price = apply_discount(catalog_total, loyalty_discount)
 
             # 2. Генерируем ID для прачечной
             order_id = make_number("ORD", now)

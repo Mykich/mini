@@ -109,6 +109,69 @@ function showPage(pageId) {
     }
 
     state.currentPage = pageId;
+    syncTelegramButtons(pageId);
+}
+
+// ======================================
+// Нативні кнопки Telegram (2026-12-07)
+// «Назад» — у шапці Telegram замість нашої кнопки; «Оформити замовлення» — велика кнопка внизу екрана.
+// Поза Telegram (або в старому клієнті) лишаються наші кнопки на сторінці.
+// ======================================
+const tgNative = {
+    back: !!(tg && tg.initData && tg.BackButton && tg.isVersionAtLeast?.("6.1")),
+    main: !!(tg && tg.initData && tg.MainButton)
+};
+
+function cssVarHex(name) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim().split(/\s+/).map(Number);
+    return v.length === 3 ? "#" + v.map(n => n.toString(16).padStart(2, "0")).join("") : null;
+}
+
+function syncTelegramButtons(pageId = state.currentPage) {
+    if (tgNative.back) {
+        if (pageId === "home") tg.BackButton.hide(); else tg.BackButton.show();
+        document.getElementById("header-back-btn")?.classList.add("hidden");
+        document.getElementById("checkout-back-btn")?.classList.add("hidden");
+    }
+    if (tgNative.main) {
+        const confirmBtn = document.getElementById("confirm-order-btn");
+        if (pageId === "checkout" && state.cart.length > 0) {
+            const params = { text: "Оформити замовлення" };
+            const color = cssVarHex("--pv-accent-600");
+            const textColor = cssVarHex("--pv-white");
+            if (color) params.color = color;
+            if (textColor) params.text_color = textColor;
+            tg.MainButton.setParams(params);
+            tg.MainButton.show();
+            confirmBtn?.classList.add("hidden");
+        } else {
+            tg.MainButton.hide();
+            confirmBtn?.classList.remove("hidden");
+        }
+    }
+}
+
+if (tgNative.back) {
+    tg.BackButton.onClick(() => {
+        showPage(state.currentPage === "checkout" ? "order" : "home");
+        tg.HapticFeedback?.impactOccurred("light");
+    });
+}
+
+if (tgNative.main) {
+    tg.MainButton.onClick(() => {
+        const confirmBtn = document.getElementById("confirm-order-btn");
+        if (!confirmBtn || confirmBtn.disabled) return;
+        confirmBtn.click();
+    });
+    // Поки замовлення надсилається (наша кнопка disabled) — індикатор на кнопці Telegram
+    const confirmBtn = document.getElementById("confirm-order-btn");
+    if (confirmBtn) {
+        new MutationObserver(() => {
+            if (confirmBtn.disabled) tg.MainButton.showProgress(false); else tg.MainButton.hideProgress();
+        }).observe(confirmBtn, { attributes: true, attributeFilter: ["disabled"] });
+    }
+    tg.onEvent?.("themeChanged", () => syncTelegramButtons());
 }
 
 // ======================================
@@ -733,6 +796,7 @@ if (sharePhoneBtn && tg?.requestContact && tg.isVersionAtLeast?.("6.9")) {
             if (shared && phone) {
                 const input = document.getElementById("checkout-phone");
                 if (input) input.value = phone.startsWith("+") ? phone : `+${phone}`;
+                requestCheckoutQuote();
             } else if (shared) {
                 Telegram.WebApp.showAlert("Дякуємо! Якщо номер не з'явився в полі, введіть його, будь ласка, вручну.");
             }
@@ -745,6 +809,62 @@ if (checkoutBackBtn) {
     checkoutBackBtn.addEventListener("click", () => {
         showPage("order");
     });
+}
+
+// Попередній розрахунок на сервері (/api/quote): ті самі ціни, знижка Club/абонемента
+// й округлення, що й при оформленні — клієнт бачить підсумок до натискання «Оформити».
+let quoteSeq = 0;
+let quoteTimer = null;
+
+function requestCheckoutQuote() {
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(loadCheckoutQuote, 250);
+}
+
+async function loadCheckoutQuote() {
+    if (!state.cart.length || !window.Telegram?.WebApp?.initData) return;
+    const seq = ++quoteSeq;
+    try {
+        const response = await apiFetch(`${NGROK_URL}/api/quote`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "69420" },
+            body: JSON.stringify({
+                items: state.cart.map(i => ({ id: i.id, quantity: i.quantity })),
+                phone: document.getElementById("checkout-phone")?.value.trim() || ""
+            })
+        });
+        if (!response.ok || seq !== quoteSeq) return;
+        renderCheckoutSummary(await response.json());
+    } catch (e) {
+        console.warn("Попередній розрахунок недоступний:", e);
+    }
+}
+
+function renderCheckoutSummary(q) {
+    const box = document.getElementById("checkout-summary");
+    if (!box) return;
+    if (!q || (!q.discount_percent && !q.atelier_total)) {
+        box.innerHTML = "";
+        box.classList.add("hidden");
+        if (q) {
+            const totalPriceEl = document.getElementById("checkout-total-price");
+            if (totalPriceEl) totalPriceEl.textContent = `${q.total} ₴`;
+        }
+        return;
+    }
+    const row = (label, value, cls = "") =>
+        `<div class="flex justify-between text-[14px] ${cls}"><span>${label}</span><span>${value}</span></div>`;
+    let html = "";
+    if (q.laundry_subtotal) html += row("Пральня", `${q.laundry_subtotal} ₴`, "text-gray-500");
+    if (q.discount_percent) {
+        const source = q.discount_source || "знижка";
+        html += row(`Знижка (${source}) −${q.discount_percent}%`, `−${q.laundry_subtotal - q.laundry_total} ₴`, "text-green-700");
+    }
+    if (q.atelier_total) html += row("Ательє (орієнтовно, без знижки)", `${q.atelier_total} ₴`, "text-gray-500");
+    box.innerHTML = html;
+    box.classList.remove("hidden");
+    const totalPriceEl = document.getElementById("checkout-total-price");
+    if (totalPriceEl) totalPriceEl.textContent = `${q.total} ₴`;
 }
 
 function renderCheckout() {
@@ -763,15 +883,19 @@ function renderCheckout() {
     if (state.cart.length === 0) {
         container.innerHTML = "<div class='text-gray-500 py-3 text-center'>Кошик порожній</div>";
         if (totalPriceEl) totalPriceEl.textContent = "0 ₴";
+        syncTelegramButtons();
         return;
     }
 
+    // Одна позиція кошика = один id з quantity (addToCart збільшує quantity).
+    // Раніше тут рахувались рядки, а не quantity: 3 футболки показувались як «x1».
     const cartCounts = {};
     state.cart.forEach(item => {
+        const qty = Number(item.quantity) || 1;
         if (!cartCounts[item.id]) {
-            cartCounts[item.id] = { ...item, count: 1 };
+            cartCounts[item.id] = { ...item, count: qty };
         } else {
-            cartCounts[item.id].count++;
+            cartCounts[item.id].count += qty;
         }
     });
 
@@ -807,11 +931,17 @@ function renderCheckout() {
     });
 
     if (totalPriceEl) totalPriceEl.textContent = `${total} ₴`;
+    renderCheckoutSummary(null);
+    requestCheckoutQuote();
+    syncTelegramButtons();
 
     if (displayAddress && addressInput && displayAddress.textContent !== "ЖК, номер квартири") {
         addressInput.value = displayAddress.textContent;
     }
 }
+
+// Club рахується і за телефоном — після зміни номера перераховуємо підсумок
+document.getElementById("checkout-phone")?.addEventListener("change", requestCheckoutQuote);
 
 // Повне очищення кошика — з підтвердженням, щоб не зняти все випадково
 function clearCart() {
