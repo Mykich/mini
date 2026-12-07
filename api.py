@@ -1057,6 +1057,99 @@ def format_price(val):
 
 
 
+# ---------- Перегляд фото замовлення за посиланням (2026-12-07) ----------
+# Бот зберігає фото як file_id Telegram (колонки «Фото», «Фото приймання», «Фото клієнта» у Лист1)
+# і пише в колонку «Фото (перегляд)» посилання /photos/<номер>?s=<підпис>. Сторінка показує всі фото
+# замовлення; самі картинки віддає /photo-file/<file_id>?s=<підпис>, підтягуючи їх з Telegram тут,
+# на сервері, тож токен бота у посилання не потрапляє. Підпис — HMAC від TELEGRAM_TOKEN, як bot_ai_signature().
+PHOTO_COLUMNS = [("Фото", "Фото під час оформлення"), ("Фото приймання", "Фото при прийманні"), ("Фото клієнта", "Фото від клієнта")]
+_photo_file_cache = {}  # file_id -> (bytes, content_type); невеликий кеш, щоб не тягнути з Telegram щоразу
+PHOTO_CACHE_MAX = 60
+
+
+def photo_signature(value: str) -> str:
+    if not TELEGRAM_TOKEN:
+        return ""
+    return hmac.new(TELEGRAM_TOKEN.encode(), ("pralnya-photo:" + value).encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def _photo_sig_ok(value: str, sig: str) -> bool:
+    expected = photo_signature(value)
+    return bool(expected) and hmac.compare_digest(expected, sig or "")
+
+
+@app.get("/photos/{order_number}")
+def order_photos_page(order_number: str, s: str = ""):
+    if not _photo_sig_ok(order_number, s):
+        raise HTTPException(status_code=404, detail="Not found")
+    if sheet_orders is None:
+        raise HTTPException(status_code=503, detail="Таблиця ще підключається, оновіть сторінку за хвилину")
+    values = sheet_orders.get_all_values()
+    headers = values[0] if values else []
+    row = None
+    if "Номер замовлення" in headers:
+        col = headers.index("Номер замовлення")
+        row = next((r for r in values[1:] if len(r) > col and r[col].strip() == order_number), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Замовлення не знайдено")
+
+    sections = []
+    for column, title in PHOTO_COLUMNS:
+        if column not in headers:
+            continue
+        idx = headers.index(column)
+        ids = (row[idx] if len(row) > idx else "").split()
+        if not ids:
+            continue
+        imgs = "".join(
+            f'<a href="/photo-file/{fid}?s={photo_signature(fid)}" target="_blank">'
+            f'<img loading="lazy" src="/photo-file/{fid}?s={photo_signature(fid)}" alt=""></a>'
+            for fid in ids
+        )
+        sections.append(f"<h2>{esc(title)} · {len(ids)}</h2><div class='grid'>{imgs}</div>")
+    body = "".join(sections) or "<p>Фото до цього замовлення ще немає.</p>"
+    page = (
+        "<!DOCTYPE html><html lang='uk'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'><meta name='robots' content='noindex,nofollow'>"
+        f"<title>Фото {esc(order_number)}</title><style>"
+        "body{margin:0;padding:24px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f3ee;color:#2b2622}"
+        "h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px;color:#6b625a;font-weight:600}"
+        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}"
+        ".grid img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;background:#e8e2d9;display:block}"
+        "p{color:#6b625a}</style></head><body>"
+        f"<h1>Пральня Вдома · замовлення {esc(order_number)}</h1>"
+        "<p>Натисніть на фото, щоб відкрити в повному розмірі.</p>"
+        f"{body}</body></html>"
+    )
+    return Response(content=page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/photo-file/{file_id}")
+def order_photo_file(file_id: str, s: str = ""):
+    if not _photo_sig_ok(file_id, s):
+        raise HTTPException(status_code=404, detail="Not found")
+    cached = _photo_file_cache.get(file_id)
+    if not cached:
+        try:
+            info = requests.get(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile", params={"file_id": file_id}, timeout=10
+            ).json()
+            path = info["result"]["file_path"]
+            resp = requests.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{path}", timeout=20)
+            resp.raise_for_status()
+        except Exception:
+            # Не логуємо URL: у ньому токен бота
+            logging.warning("Фото %s… не отримано з Telegram", file_id[:12])
+            raise HTTPException(status_code=502, detail="Не вдалося отримати фото")
+        content_type = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+        cached = (resp.content, content_type)
+        if len(_photo_file_cache) >= PHOTO_CACHE_MAX:
+            _photo_file_cache.pop(next(iter(_photo_file_cache)))
+        _photo_file_cache[file_id] = cached
+    return Response(content=cached[0], media_type=cached[1], headers={"Cache-Control": "private, max-age=86400"})
+
+
+
 import os
 
 if __name__ == "__main__":
