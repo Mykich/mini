@@ -733,6 +733,7 @@ if (sharePhoneBtn && tg?.requestContact && tg.isVersionAtLeast?.("6.9")) {
             if (shared && phone) {
                 const input = document.getElementById("checkout-phone");
                 if (input) input.value = phone.startsWith("+") ? phone : `+${phone}`;
+                requestCheckoutQuote();
             } else if (shared) {
                 Telegram.WebApp.showAlert("Дякуємо! Якщо номер не з'явився в полі, введіть його, будь ласка, вручну.");
             }
@@ -745,6 +746,62 @@ if (checkoutBackBtn) {
     checkoutBackBtn.addEventListener("click", () => {
         showPage("order");
     });
+}
+
+// Попередній розрахунок на сервері (/api/quote): ті самі ціни, знижка Club/абонемента
+// й округлення, що й при оформленні — клієнт бачить підсумок до натискання «Оформити».
+let quoteSeq = 0;
+let quoteTimer = null;
+
+function requestCheckoutQuote() {
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(loadCheckoutQuote, 250);
+}
+
+async function loadCheckoutQuote() {
+    if (!state.cart.length || !window.Telegram?.WebApp?.initData) return;
+    const seq = ++quoteSeq;
+    try {
+        const response = await apiFetch(`${NGROK_URL}/api/quote`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "69420" },
+            body: JSON.stringify({
+                items: state.cart.map(i => ({ id: i.id, quantity: i.quantity })),
+                phone: document.getElementById("checkout-phone")?.value.trim() || ""
+            })
+        });
+        if (!response.ok || seq !== quoteSeq) return;
+        renderCheckoutSummary(await response.json());
+    } catch (e) {
+        console.warn("Попередній розрахунок недоступний:", e);
+    }
+}
+
+function renderCheckoutSummary(q) {
+    const box = document.getElementById("checkout-summary");
+    if (!box) return;
+    if (!q || (!q.discount_percent && !q.atelier_total)) {
+        box.innerHTML = "";
+        box.classList.add("hidden");
+        if (q) {
+            const totalPriceEl = document.getElementById("checkout-total-price");
+            if (totalPriceEl) totalPriceEl.textContent = `${q.total} ₴`;
+        }
+        return;
+    }
+    const row = (label, value, cls = "") =>
+        `<div class="flex justify-between text-[14px] ${cls}"><span>${label}</span><span>${value}</span></div>`;
+    let html = "";
+    if (q.laundry_subtotal) html += row("Пральня", `${q.laundry_subtotal} ₴`, "text-gray-500");
+    if (q.discount_percent) {
+        const source = q.discount_source || "знижка";
+        html += row(`Знижка (${source}) −${q.discount_percent}%`, `−${q.laundry_subtotal - q.laundry_total} ₴`, "text-green-700");
+    }
+    if (q.atelier_total) html += row("Ательє (орієнтовно, без знижки)", `${q.atelier_total} ₴`, "text-gray-500");
+    box.innerHTML = html;
+    box.classList.remove("hidden");
+    const totalPriceEl = document.getElementById("checkout-total-price");
+    if (totalPriceEl) totalPriceEl.textContent = `${q.total} ₴`;
 }
 
 function renderCheckout() {
@@ -766,12 +823,15 @@ function renderCheckout() {
         return;
     }
 
+    // Одна позиція кошика = один id з quantity (addToCart збільшує quantity).
+    // Раніше тут рахувались рядки, а не quantity: 3 футболки показувались як «x1».
     const cartCounts = {};
     state.cart.forEach(item => {
+        const qty = Number(item.quantity) || 1;
         if (!cartCounts[item.id]) {
-            cartCounts[item.id] = { ...item, count: 1 };
+            cartCounts[item.id] = { ...item, count: qty };
         } else {
-            cartCounts[item.id].count++;
+            cartCounts[item.id].count += qty;
         }
     });
 
@@ -807,11 +867,16 @@ function renderCheckout() {
     });
 
     if (totalPriceEl) totalPriceEl.textContent = `${total} ₴`;
+    renderCheckoutSummary(null);
+    requestCheckoutQuote();
 
     if (displayAddress && addressInput && displayAddress.textContent !== "ЖК, номер квартири") {
         addressInput.value = displayAddress.textContent;
     }
 }
+
+// Club рахується і за телефоном — після зміни номера перераховуємо підсумок
+document.getElementById("checkout-phone")?.addEventListener("change", requestCheckoutQuote);
 
 // Повне очищення кошика — з підтвердженням, щоб не зняти все випадково
 function clearCart() {
