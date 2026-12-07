@@ -1057,8 +1057,10 @@ if (confirmOrderBtn) {
             if (response.ok) {
                 if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
                 
-                const ids = (result.order_ids || [result.order_id]).filter(Boolean).join(", ");
-                Telegram.WebApp.showAlert(`Замовлення оформлено${ids ? ": " + ids : ""}.`, function() {
+                const idList = (result.order_ids || [result.order_id]).filter(Boolean);
+                const ids = idList.join(", ");
+                const photoNote = await sendCheckoutPhotos(idList);
+                Telegram.WebApp.showAlert(`Замовлення оформлено${ids ? ": " + ids : ""}.${photoNote}`, function() {
                     state.cart = []; // Очищаем корзину
                     pickupChoice = "";
                     const commentEl = document.getElementById("checkout-comment");
@@ -1668,6 +1670,7 @@ function renderOrdersList(orders) {
         let dotAnim = "";
         const statusText = clientStatusText(order.status);
         const canRepeat = !!parseOrderItems(order);
+        const canAddPhoto = !/Виконано|Скасовано|Видано/.test(statusText);
 
         if (statusText.includes("Виконано") || statusText.includes("Готово") || statusText.includes("Видано")) {
             statusBg = "bg-emerald-50 text-emerald-700 border-emerald-200/50";
@@ -1720,6 +1723,10 @@ function renderOrdersList(orders) {
               ${canRepeat ? `
               <button onclick="repeatOrder('${String(order.id).replace(/'/g, "")}')" class="mt-4 w-full rounded-[14px] border border-slate-200 bg-white py-2.5 text-xs font-bold text-blue-600 active:scale-[0.98] transition-transform">
                 Повторити замовлення
+              </button>` : ""}
+              ${canAddPhoto ? `
+              <button onclick="addPhotosToOrder('${String(order.id).replace(/'/g, "")}')" class="mt-2 w-full rounded-[14px] border border-slate-200 bg-white py-2.5 text-xs font-bold text-blue-600 active:scale-[0.98] transition-transform">
+                Додати фото речей
               </button>` : ""}
             </div>
         `;
@@ -1853,3 +1860,116 @@ document.addEventListener("focusin", (e) => {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 400); // Даємо Telegram час повністю розкрити клавіатуру
 });
+
+// ======================================
+// Фото речей від клієнта (2026-12-07): при оформленні та в кабінеті.
+// Фото стискаються тут (до 1600 px, JPEG), API надсилає їх адміну й зберігає в таблиці.
+// ======================================
+const PHOTO_MAX = 10;
+let checkoutPhotos = [];
+
+function compressImage(file, maxSide = 1600, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("bad image")); };
+        img.src = url;
+    });
+}
+
+function pickPhotos(onPicked) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", async () => {
+        const files = Array.from(input.files || []).slice(0, PHOTO_MAX);
+        input.remove();
+        const images = [];
+        for (const file of files) {
+            try { images.push(await compressImage(file)); } catch (e) { console.warn("Фото не прочитано", e); }
+        }
+        if (images.length) onPicked(images);
+    });
+    input.click();
+}
+
+async function uploadOrderPhotos(orderId, images) {
+    const response = await apiFetch(`${NGROK_URL}/api/order-photo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "69420" },
+        body: JSON.stringify({ order_id: orderId, images })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result?.detail || "upload failed");
+    return result;
+}
+
+function renderCheckoutPhotos() {
+    const box = document.getElementById("checkout-photos");
+    const btn = document.getElementById("checkout-photo-btn");
+    if (!box) return;
+    box.innerHTML = checkoutPhotos.map((src, i) => `
+        <div class="relative">
+            <img src="${src}" class="w-full aspect-square object-cover rounded-xl" alt="">
+            <button type="button" onclick="removeCheckoutPhoto(${i})" aria-label="Прибрати фото"
+                class="absolute top-1 right-1 h-6 w-6 rounded-full bg-white text-xs font-bold text-slate-700 shadow">×</button>
+        </div>`).join("");
+    box.classList.toggle("hidden", checkoutPhotos.length === 0);
+    if (btn) btn.textContent = checkoutPhotos.length ? `Додати ще фото (${checkoutPhotos.length}/${PHOTO_MAX})` : "Додати фото";
+}
+
+function removeCheckoutPhoto(index) {
+    checkoutPhotos.splice(index, 1);
+    renderCheckoutPhotos();
+}
+
+document.getElementById("checkout-photo-btn")?.addEventListener("click", () => {
+    if (checkoutPhotos.length >= PHOTO_MAX) {
+        Telegram.WebApp.showAlert(`Можна додати до ${PHOTO_MAX} фото.`);
+        return;
+    }
+    pickPhotos(images => {
+        checkoutPhotos = checkoutPhotos.concat(images).slice(0, PHOTO_MAX);
+        renderCheckoutPhotos();
+    });
+});
+
+// Фото з оформлення — до замовлення пральні (якщо кошик розділився на пральню й ательє)
+async function sendCheckoutPhotos(orderIds) {
+    if (!checkoutPhotos.length || !orderIds.length) return "";
+    const target = orderIds.find(id => !String(id).startsWith("ATL-")) || orderIds[0];
+    try {
+        await uploadOrderPhotos(target, checkoutPhotos);
+        return " Фото додано.";
+    } catch (e) {
+        console.error("Фото не надіслано", e);
+        return " Фото не вдалося надіслати, додайте їх, будь ласка, у кабінеті.";
+    } finally {
+        checkoutPhotos = [];
+        renderCheckoutPhotos();
+    }
+}
+
+function addPhotosToOrder(orderId) {
+    if (!requireTelegramUser()) return;
+    pickPhotos(async images => {
+        try {
+            const result = await uploadOrderPhotos(orderId, images);
+            Telegram.WebApp.showAlert(`Фото (${result.saved}) додано до замовлення ${orderId}. Адміністратор їх побачить.`);
+        } catch (e) {
+            Telegram.WebApp.showAlert("Не вдалося надіслати фото. Спробуйте, будь ласка, ще раз.");
+        }
+    });
+}

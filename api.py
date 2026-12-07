@@ -1150,6 +1150,112 @@ def order_photo_file(file_id: str, s: str = ""):
 
 
 
+# ---------- Фото від клієнта з Mini App (2026-12-07) ----------
+# Клієнт додає фото при оформленні або в кабінеті. Mini App стискає фото (до 1600 px, JPEG) і шле base64.
+# API надсилає їх адміну в Telegram (так отримуємо file_id, як у бота) і дописує file_id у колонку
+# «Фото клієнта» (Лист1 для пральні, Atelier для ATL-…), а в Лист1 — ще й посилання «Фото (перегляд)».
+PHOTO_UPLOAD_MAX = 10
+PHOTO_UPLOAD_MAX_CHARS = 4_000_000  # ~3 МБ на одне фото після base64
+PHOTO_LINK_COL = "Фото (перегляд)"
+PHOTO_VIEW_BASE = os.getenv("PHOTO_VIEW_BASE", "https://mini-mrip.onrender.com").rstrip("/")
+
+
+class OrderPhotoData(BaseModel):
+    order_id: str
+    images: list[str]
+
+
+def _find_order_for_photos(order_number: str):
+    """(sheet, headers, номер рядка, рядок, індекс колонки Telegram ID) або None."""
+    if order_number.startswith("ATL-"):
+        ws, number_idx, tg_idx = sheet_atelier, 9, 2
+    else:
+        ws, number_idx, tg_idx = sheet_orders, None, 15
+    if ws is None:
+        raise HTTPException(status_code=503, detail="Сервер ще запускається, спробуйте за хвилину")
+    values = ws.get_all_values()
+    if not values:
+        return None
+    headers = values[0]
+    if number_idx is None:
+        number_idx = headers.index("Номер замовлення")
+    for row_number, row in enumerate(values[1:], start=2):
+        if len(row) > number_idx and row[number_idx].strip() == order_number:
+            return ws, headers, row_number, row, tg_idx
+    return None
+
+
+def _column_index(ws, headers, name):
+    if name in headers:
+        return headers.index(name)
+    ws.update_cell(1, len(headers) + 1, name)
+    headers.append(name)
+    return len(headers) - 1
+
+
+def _send_photo_to_admin(image_bytes: bytes, caption: str = "") -> str:
+    resp = requests.post(
+        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
+        data={"chat_id": ADMIN_CHAT_ID, "caption": caption, "parse_mode": "HTML"},
+        files={"photo": ("photo.jpg", image_bytes, "image/jpeg")},
+        timeout=30,
+    )
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(data.get("description") or "sendPhoto failed")
+    return data["result"]["photo"][-1]["file_id"]
+
+
+@app.post("/api/order-photo")
+def upload_order_photo(data: OrderPhotoData, tg_user: dict = Depends(require_tg_user)):
+    import base64
+
+    order_number = (data.order_id or "").strip()
+    images = [img for img in (data.images or []) if img][:PHOTO_UPLOAD_MAX]
+    if not order_number or not images:
+        raise HTTPException(status_code=400, detail="Немає фото для надсилання")
+    if not TELEGRAM_TOKEN or not ADMIN_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Надсилання фото тимчасово недоступне")
+
+    found = _find_order_for_photos(order_number)
+    if not found:
+        raise HTTPException(status_code=404, detail="Замовлення не знайдено")
+    ws, headers, row_number, row, tg_idx = found
+    owner = row[tg_idx].strip() if len(row) > tg_idx else ""
+    if owner != str(tg_user.get("id")):
+        raise HTTPException(status_code=403, detail="Це не Ваше замовлення")
+
+    name = " ".join(filter(None, [tg_user.get("first_name"), tg_user.get("last_name")])) or "Клієнт"
+    username = tg_user.get("username") or ""
+    caption = (
+        f"📎 <b>Клієнт додав фото до замовлення {esc(order_number)}</b> (Mini App)\n"
+        f"{esc(name)}" + (f" (@{esc(username)})" if username else "")
+    )
+    file_ids = []
+    for i, image in enumerate(images):
+        if len(image) > PHOTO_UPLOAD_MAX_CHARS:
+            continue
+        try:
+            raw = base64.b64decode(image.split(",", 1)[-1], validate=False)
+            file_ids.append(_send_photo_to_admin(raw, caption if not file_ids else ""))
+        except Exception as e:
+            logging.warning("Фото %s від клієнта не надіслано: %s", i + 1, str(e)[:200])
+    if not file_ids:
+        raise HTTPException(status_code=502, detail="Не вдалося надіслати фото")
+
+    col = _column_index(ws, headers, "Фото клієнта")
+    existing = (row[col] if len(row) > col else "").split()
+    ws.update_cell(row_number, col + 1, " ".join(existing + file_ids))
+    if ws is sheet_orders:
+        link_col = _column_index(ws, headers, PHOTO_LINK_COL)
+        if not (len(row) > link_col and row[link_col].strip()):
+            ws.update_cell(
+                row_number, link_col + 1,
+                f"{PHOTO_VIEW_BASE}/photos/{order_number}?s={photo_signature(order_number)}",
+            )
+    return {"status": "ok", "saved": len(file_ids)}
+
+
 import os
 
 if __name__ == "__main__":
