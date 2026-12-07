@@ -27,7 +27,7 @@
 
     <!-- Tailwind, зібраний заздалегідь (tools/css/README.md). Раніше — cdn.tailwindcss.com,
          який вставляв стилі в кінець <head>, тому файл стоїть після style.css: порядок той самий. -->
-    <link rel="stylesheet" href="tailwind.css?v=2026-12-07c">
+    <link rel="stylesheet" href="tailwind.css?v=2026-12-07d">
 
 </head>
 
@@ -878,6 +878,13 @@ shadow-xl">
             <label class="block text-xs text-gray-500 mb-1" id="checkout-comment-label">Коментар</label>
             <textarea id="checkout-comment" placeholder="Наприклад: поверх, код домофону" class="w-full bg-gray-50 border border-gray-200 rounded-[16px] p-4 outline-none focus:border-blue-500 transition-colors text-[15px] h-20 resize-none"></textarea>
         </div>
+
+        <div>
+            <label class="block text-xs text-gray-500 mb-1">Фото речей (за бажанням)</label>
+            <p class="text-xs text-gray-400 mb-2">Плями, пошкодження, складний декор: фото допоможе нам підготуватися.</p>
+            <div id="checkout-photos" class="hidden grid grid-cols-4 gap-2 mb-2"></div>
+            <button type="button" id="checkout-photo-btn" class="w-full rounded-[16px] border border-gray-200 bg-gray-50 py-3 text-sm font-semibold text-blue-600 active:scale-[0.98] transition-transform">Додати фото</button>
+        </div>
     </section>
 
     <!-- Кнопка підтвердження -->
@@ -1000,6 +1007,6 @@ shadow-xl">
 
 
 <script src="services.js?v=2026-11-25"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>
