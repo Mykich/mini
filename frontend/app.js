@@ -1548,6 +1548,93 @@ async function loadCabinetData() {
     }
 }
 
+// ======================================
+// Статус замовлення шкалою + «Повторити замовлення» (2026-12-07)
+// Статуси — ті самі, що в таблиці й боті: Лист1 «Очікує → 🧺 В роботі → 🚚 Доставляється → ✅ Виконано»,
+// Atelier «Нова → В роботі → Готово». Клієнту — без емодзі (як client_status() у боті).
+// ======================================
+function clientStatusText(status) {
+    return String(status || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || "Прийнято";
+}
+
+function orderSteps(order) {
+    return order.type === "atelier"
+        ? ["Прийнято", "В роботі", "Готово"]
+        : ["Прийнято", "В роботі", "Доставка", "Виконано"];
+}
+
+// Індекс поточного кроку; -1 — скасовано
+function orderStepIndex(order) {
+    const s = String(order.status || "").toLowerCase();
+    if (s.includes("скасов")) return -1;
+    const last = orderSteps(order).length - 1;
+    if (s.includes("виконан") || s.includes("видан") || s.includes("готов")) return last;
+    if (order.type !== "atelier" && s.includes("доставля")) return 2;
+    if (s.includes("робот") || s.includes("пранн")) return 1;
+    return 0;
+}
+
+function renderOrderTimeline(order) {
+    const current = orderStepIndex(order);
+    if (current < 0) return "";
+    const steps = orderSteps(order);
+    return `
+      <div class="mt-3.5 flex items-start" aria-label="Етап: ${steps[current]}">
+        ${steps.map((label, i) => `
+          <div class="flex-1 flex flex-col items-center text-center min-w-0">
+            <div class="flex items-center w-full">
+              <div class="h-[2px] flex-1 ${i === 0 ? "opacity-0" : (i <= current ? "bg-blue-600" : "bg-slate-200")}"></div>
+              <div class="h-2.5 w-2.5 rounded-full shrink-0 ${i < current ? "bg-blue-600" : i === current ? "bg-blue-600 ring-4 ring-blue-100" : "bg-slate-200"}"></div>
+              <div class="h-[2px] flex-1 ${i === steps.length - 1 ? "opacity-0" : (i < current ? "bg-blue-600" : "bg-slate-200")}"></div>
+            </div>
+            <span class="mt-1.5 text-[10px] leading-tight ${i === current ? "font-bold text-slate-900" : "text-slate-400"}">${label}</span>
+          </div>`).join("")}
+      </div>`;
+}
+
+// «Футболка (3 шт), Сорочка» (Mini App) або «• Підшити штани — 2 шт.» (ательє) -> позиції каталогу.
+// Якщо хоч одну річ не знайдено (наприклад, замовлення з бота вільним текстом) — повтор не пропонуємо.
+function parseOrderItems(order) {
+    if (typeof servicesData === "undefined" || !order.items) return null;
+    const sections = order.type === "atelier"
+        ? ["atelier"]
+        : Object.keys(servicesData).filter(k => k !== "atelier" && k !== "ironing").concat(["ironing"]);
+    const findByName = (name) => {
+        for (const key of sections) {
+            const hit = (servicesData[key] || []).find(p => p.name === name);
+            if (hit) return { product: hit, section: key };
+        }
+        return null;
+    };
+    const parts = order.type === "atelier"
+        ? String(order.items).split("\n").map(t => t.replace(/^\s*•\s*/, "").trim()).filter(Boolean)
+        : String(order.items).split(", ").map(t => t.trim()).filter(Boolean);
+    const result = [];
+    for (const part of parts) {
+        const m = part.match(/^(.*?)(?:\s+\((\d+)\s*шт\)|\s+—\s+(\d+)\s*шт\.?)?$/);
+        const name = (m ? m[1] : part).trim();
+        const qty = parseInt((m && (m[2] || m[3])) || "1", 10);
+        const found = findByName(name);
+        if (!found) return null;
+        result.push({ ...found, qty });
+    }
+    return result.length ? result : null;
+}
+
+function repeatOrder(orderId) {
+    const order = (window.__cabinetOrders || []).find(o => String(o.id) === String(orderId));
+    const items = order && parseOrderItems(order);
+    if (!items) return;
+    items.forEach(({ product, section, qty }) => {
+        for (let i = 0; i < qty; i++) addToCart(product, section === "atelier" ? "atelier" : "laundry");
+    });
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+    showPage("checkout");
+    renderCheckout();
+    prefillCheckoutPhone();
+    loadPickupSlots();
+}
+
 // 2. Генерация списка карточек заказов
 function renderOrdersList(orders) {
     const container = document.getElementById("orders-list-container");
@@ -1567,6 +1654,7 @@ function renderOrdersList(orders) {
         return;
     }
 
+    window.__cabinetOrders = orders;
     // Собираем карточки заказов
     container.innerHTML = orders.map(order => {
         const isAtelier = order.type === 'atelier';
@@ -1578,7 +1666,8 @@ function renderOrdersList(orders) {
         let statusBg = "bg-slate-50 text-slate-600 border-slate-200/50";
         let dotColor = "bg-slate-400";
         let dotAnim = "";
-        const statusText = order.status || "Прийнято";
+        const statusText = clientStatusText(order.status);
+        const canRepeat = !!parseOrderItems(order);
 
         if (statusText.includes("Виконано") || statusText.includes("Готово") || statusText.includes("Видано")) {
             statusBg = "bg-emerald-50 text-emerald-700 border-emerald-200/50";
@@ -1627,6 +1716,11 @@ function renderOrdersList(orders) {
                 <span class="text-xs font-medium text-slate-400">Сума:</span>
                 <span class="text-base font-black text-slate-900">${order.price}</span>
               </div>
+              ${renderOrderTimeline(order)}
+              ${canRepeat ? `
+              <button onclick="repeatOrder('${String(order.id).replace(/'/g, "")}')" class="mt-4 w-full rounded-[14px] border border-slate-200 bg-white py-2.5 text-xs font-bold text-blue-600 active:scale-[0.98] transition-transform">
+                Повторити замовлення
+              </button>` : ""}
             </div>
         `;
     }).join('');
