@@ -1,17 +1,15 @@
 // Конфіг Tailwind для Mini App (2026-12-07).
 // Раніше Tailwind підключався з cdn.tailwindcss.com і збирав стилі в браузері при кожному відкритті.
 // Тепер стилі збираються заздалегідь у frontend/tailwind.css — див. tools/css/README.md.
-// Палітра — та сама, що була в frontend/theme.js (кольори сайту): класи blue/indigo/gray/slate
-// у розмітці отримують кольори сайту без зміни HTML.
+// Палітра — кольори сайту: класи blue/indigo/gray/slate/white у розмітці отримують їх без зміни HTML.
 
-const stone = {
-    50: "#f6f3ee", 100: "#ece6dc", 200: "#dcd4c7", 300: "#c9bfb0", 400: "#9b948a",
-    500: "#6f706b", 600: "#5d625f", 700: "#454a49", 800: "#2f3436", 900: "#1f2326",
-};
-const accent = {
-    50: "#f4efe7", 100: "#ebe2d4", 200: "#dccdb6", 300: "#c4ac8b", 400: "#a68a66",
-    500: "#8a6d4b", 600: "#1f2a33", 700: "#34414d", 800: "#18212a", 900: "#10171d",
-};
+// Кольори — CSS-змінні (frontend/style.css, блок «ПАЛІТРА»): світла тема в :root,
+// темна — html.tg-dark (вмикає theme.js за налаштуванням Telegram). Значення змінних — «R G B».
+const scale = (name) => Object.fromEntries(
+    [50, 100, 200, 300, 400, 500, 600, 700, 800, 900].map((n) => [n, `rgb(var(--pv-${name}-${n}) / <alpha-value>)`])
+);
+const stone = scale("stone");
+const accent = scale("accent");
 const shadow = "0 1px 2px rgba(31,35,38,.04), 0 8px 24px rgba(31,35,38,.06)";
 
 module.exports = {
@@ -21,7 +19,10 @@ module.exports = {
     ],
     theme: {
         extend: {
-            colors: { blue: accent, indigo: accent, sky: accent, gray: stone, slate: stone },
+            colors: {
+                blue: accent, indigo: accent, sky: accent, gray: stone, slate: stone,
+                white: "rgb(var(--pv-white) / <alpha-value>)",
+            },
             fontFamily: {
                 sans: ["Manrope", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"],
                 serif: ["Cormorant Garamond", "Georgia", "Times New Roman", "serif"],

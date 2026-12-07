@@ -401,3 +401,101 @@ select:focus{
 body:has(#ai-page:not(.hidden)) #floating-cart{
     display:none !important;
 }
+
+/* ======================================================
+   ПАЛІТРА (2026-12-07)
+   Класи Tailwind blue/indigo/gray/slate/white беруть кольори з цих змінних
+   (tools/css/tailwind.config.js). Світла тема — кольори сайту.
+   Темна — html.tg-dark: її вмикає theme.js, коли в Telegram темна тема.
+   Відтінки інвертовані: світлий фон → темний, графітові кнопки → пісочні.
+====================================================== */
+
+:root{
+    --pv-white:255 255 255;
+    --pv-stone-50:246 243 238;
+    --pv-stone-100:236 230 220;
+    --pv-stone-200:220 212 199;
+    --pv-stone-300:201 191 176;
+    --pv-stone-400:155 148 138;
+    --pv-stone-500:111 112 107;
+    --pv-stone-600:93 98 95;
+    --pv-stone-700:69 74 73;
+    --pv-stone-800:47 52 54;
+    --pv-stone-900:31 35 38;
+    --pv-accent-50:244 239 231;
+    --pv-accent-100:235 226 212;
+    --pv-accent-200:220 205 182;
+    --pv-accent-300:196 172 139;
+    --pv-accent-400:166 138 102;
+    --pv-accent-500:138 109 75;
+    --pv-accent-600:31 42 51;
+    --pv-accent-700:52 65 77;
+    --pv-accent-800:24 33 42;
+    --pv-accent-900:16 23 29;
+}
+
+html.tg-dark{
+    --pv-white:31 35 39;
+    --pv-stone-50:21 24 27;
+    --pv-stone-100:28 32 36;
+    --pv-stone-200:44 49 54;
+    --pv-stone-300:59 65 70;
+    --pv-stone-400:107 111 108;
+    --pv-stone-500:143 145 140;
+    --pv-stone-600:174 174 168;
+    --pv-stone-700:200 198 191;
+    --pv-stone-800:222 220 213;
+    --pv-stone-900:241 238 232;
+    --pv-accent-50:38 35 30;
+    --pv-accent-100:48 43 36;
+    --pv-accent-200:70 62 50;
+    --pv-accent-300:107 93 72;
+    --pv-accent-400:166 138 102;
+    --pv-accent-500:201 173 132;
+    --pv-accent-600:227 213 191;
+    --pv-accent-700:239 229 214;
+    --pv-accent-800:245 238 227;
+    --pv-accent-900:251 247 241;
+    --pv-bg:#15181b;
+    --pv-line:#2c3136;
+    --pv-text:#f1eee8;
+    --pv-accent:#e3d5bf;
+    --pv-gold:#c9ad84;
+    color-scheme:dark;
+}
+
+/* Кольори, записані в цьому файлі напряму, — для темної теми */
+html.tg-dark body{ background:var(--pv-bg); color:var(--pv-text); }
+html.tg-dark header{ background:rgba(21,24,27,.92); }
+html.tg-dark ::-webkit-scrollbar-thumb{ background:#3b4146; }
+html.tg-dark .quick-card,
+html.tg-dark .category-btn{ background:#1f2327; color:#c8c6bf; border-color:#2c3136; box-shadow:none; }
+html.tg-dark .category-btn:hover{ background:#26231e; border-color:var(--pv-gold); }
+html.tg-dark .category-btn.active{ background:#e3d5bf; color:#15181b; border-color:#e3d5bf; }
+html.tg-dark .category-btn.active .pv-ic{ color:#6b5d48; }
+html.tg-dark .nav-btn{ color:#6b6f6c; }
+html.tg-dark .nav-btn.active{ color:#e3d5bf; }
+html.tg-dark .pv-tile{ background:#26231e; }
+html.tg-dark input:focus,
+html.tg-dark textarea:focus,
+html.tg-dark select:focus{ --tw-ring-color:rgba(201,173,132,.3) !important; }
+html.tg-dark input::placeholder,
+html.tg-dark textarea::placeholder{ color:#6b6f6c; }
+
+/* Статусні кольори (зелений, червоний, бурштиновий) — приглушені фони замість яскравих */
+html.tg-dark .bg-green-100,
+html.tg-dark .bg-emerald-50{ background-color:rgba(16,185,129,.14); }
+html.tg-dark .bg-red-50{ background-color:rgba(239,68,68,.14); }
+html.tg-dark .bg-amber-50{ background-color:rgba(245,158,11,.14); }
+html.tg-dark .text-green-600,
+html.tg-dark .text-green-700,
+html.tg-dark .text-emerald-700{ color:#6ee7b7; }
+html.tg-dark .text-red-500,
+html.tg-dark .text-red-600,
+html.tg-dark .text-red-700{ color:#fca5a5; }
+html.tg-dark .text-amber-700{ color:#fcd34d; }
+
+/* На оформленні плаваючий кошик дублював суму й закривав поля — ховаємо його там */
+body:has(#checkout-page:not(.hidden)) #floating-cart{
+    display:none !important;
+}
