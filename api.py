@@ -27,7 +27,7 @@ except ImportError:
     pass
 from fastapi.staticfiles import StaticFiles
 
-from fastapi import APIRouter, FastAPI, HTTPException, Body, Depends, Header, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Body, Depends, Header, Response, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import html
@@ -1207,9 +1207,9 @@ def _send_photo_to_admin(image_bytes: bytes, caption: str = "") -> str:
 
 
 @app.post("/api/order-photo")
-def upload_order_photo(data: OrderPhotoData, tg_user: dict = Depends(require_tg_user)):
-    import base64
-
+def upload_order_photo(data: OrderPhotoData, background: BackgroundTasks, tg_user: dict = Depends(require_tg_user)):
+    """Перевіряє замовлення й одразу відповідає; надсилання в Telegram і запис у таблицю — у фоні,
+    щоб клієнт не чекав, поки фото по черзі підуть адміну."""
     order_number = (data.order_id or "").strip()
     images = [img for img in (data.images or []) if img][:PHOTO_UPLOAD_MAX]
     if not order_number or not images:
@@ -1225,35 +1225,48 @@ def upload_order_photo(data: OrderPhotoData, tg_user: dict = Depends(require_tg_
     if owner != str(tg_user.get("id")):
         raise HTTPException(status_code=403, detail="Це не Ваше замовлення")
 
-    name = " ".join(filter(None, [tg_user.get("first_name"), tg_user.get("last_name")])) or "Клієнт"
-    username = tg_user.get("username") or ""
-    caption = (
-        f"📎 <b>Клієнт додав фото до замовлення {esc(order_number)}</b> (Mini App)\n"
-        f"{esc(name)}" + (f" (@{esc(username)})" if username else "")
-    )
-    file_ids = []
-    for i, image in enumerate(images):
-        if len(image) > PHOTO_UPLOAD_MAX_CHARS:
-            continue
-        try:
-            raw = base64.b64decode(image.split(",", 1)[-1], validate=False)
-            file_ids.append(_send_photo_to_admin(raw, caption if not file_ids else ""))
-        except Exception as e:
-            logging.warning("Фото %s від клієнта не надіслано: %s", i + 1, str(e)[:200])
-    if not file_ids:
-        raise HTTPException(status_code=502, detail="Не вдалося надіслати фото")
+    images = [img for img in images if len(img) <= PHOTO_UPLOAD_MAX_CHARS]
+    if not images:
+        raise HTTPException(status_code=413, detail="Фото завелике")
+    background.add_task(_store_client_photos, ws, headers, row_number, row, order_number, images, tg_user)
+    return {"status": "ok", "saved": len(images)}
 
-    col = _column_index(ws, headers, "Фото клієнта")
-    existing = (row[col] if len(row) > col else "").split()
-    ws.update_cell(row_number, col + 1, " ".join(existing + file_ids))
-    if ws is sheet_orders:
-        link_col = _column_index(ws, headers, PHOTO_LINK_COL)
-        if not (len(row) > link_col and row[link_col].strip()):
-            ws.update_cell(
-                row_number, link_col + 1,
-                f"{PHOTO_VIEW_BASE}/photos/{order_number}?s={photo_signature(order_number)}",
-            )
-    return {"status": "ok", "saved": len(file_ids)}
+
+def _store_client_photos(ws, headers, row_number, row, order_number, images, tg_user):
+    import base64
+
+    try:
+        name = " ".join(filter(None, [tg_user.get("first_name"), tg_user.get("last_name")])) or "Клієнт"
+        username = tg_user.get("username") or ""
+        caption = (
+            f"📎 <b>Клієнт додав фото до замовлення {esc(order_number)}</b> (Mini App)\n"
+            f"{esc(name)}" + (f" (@{esc(username)})" if username else "")
+        )
+        file_ids = []
+        for i, image in enumerate(images):
+            if len(image) > PHOTO_UPLOAD_MAX_CHARS:
+                continue
+            try:
+                raw = base64.b64decode(image.split(",", 1)[-1], validate=False)
+                file_ids.append(_send_photo_to_admin(raw, caption if not file_ids else ""))
+            except Exception as e:
+                logging.warning("Фото %s від клієнта не надіслано: %s", i + 1, str(e)[:200])
+        if not file_ids:
+            send_tg_message(ADMIN_CHAT_ID, f"⚠️ Клієнт надсилав фото до {esc(order_number)}, але їх не вдалося передати.")
+            return
+
+        col = _column_index(ws, headers, "Фото клієнта")
+        existing = (row[col] if len(row) > col else "").split()
+        ws.update_cell(row_number, col + 1, " ".join(existing + file_ids))
+        if ws is sheet_orders:
+            link_col = _column_index(ws, headers, PHOTO_LINK_COL)
+            if not (len(row) > link_col and row[link_col].strip()):
+                ws.update_cell(
+                    row_number, link_col + 1,
+                    f"{PHOTO_VIEW_BASE}/photos/{order_number}?s={photo_signature(order_number)}",
+                )
+    except Exception:
+        logging.error("Фото клієнта до %s не збережено", order_number, exc_info=True)
 
 
 import os
