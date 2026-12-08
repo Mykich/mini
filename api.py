@@ -45,8 +45,12 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    # Лише сторінки Mini App на GitHub Pages. Додаткові адреси — через змінну ALLOWED_ORIGINS (через кому).
-    allow_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "https://mykich.github.io").split(",") if o.strip()],
+    # Mini App на GitHub Pages + сайт на власному домені (сайт читає GET /api/prices).
+    # Інші адреси — через змінну ALLOWED_ORIGINS (через кому); якщо вона задана, замінює цей список.
+    allow_origins=[o.strip() for o in os.getenv(
+        "ALLOWED_ORIGINS",
+        "https://mykich.github.io,https://pralnyavdoma.com.ua,https://www.pralnyavdoma.com.ua",
+    ).split(",") if o.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
